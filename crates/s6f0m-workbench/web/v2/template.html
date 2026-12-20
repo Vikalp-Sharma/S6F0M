@@ -17,8 +17,8 @@
         <img class="emblem" src="/*__EMBLEM__*/" alt="S6F0M">
       </div>
       <div class="brand-text">
-        <span class="brand-title">S6F0M <span class="brand-ver">v0.2.1</span></span>
-        <span class="brand-sub">XIAO RP2040 · PIO · CDC</span>
+        <span class="brand-title">S6F0M <span class="brand-ver">v0.2.2</span></span>
+        <span class="brand-sub">XIAO RP2040 · PIO · I2S · CDC</span>
       </div>
       <button type="button" class="conn-pill" id="conn-pill" title="Boards & USB">
         <span class="dot"></span>
@@ -154,13 +154,14 @@
             <span class="chip-soft chip-led" id="board-neo-chip"><i class="chip-dot" id="board-neo-dot"></i><span>NEO 0·0·0</span></span>
           </div>
           <div class="seg" role="group" aria-label="Board view">
-            <button type="button" class="seg-btn active" data-bview="front">Front</button>
+            <button type="button" class="seg-btn active" data-bview="tilt">3D</button>
+            <button type="button" class="seg-btn" data-bview="front">Front</button>
             <button type="button" class="seg-btn" data-bview="back">Back</button>
-            <button type="button" class="seg-btn" data-bview="tilt">3D</button>
           </div>
         </div>
-        <div class="board-stage" id="board-stage">
+        <div class="board-stage" id="board-stage" title="Drag to orbit 3D board · Double-click to reset">
           <div class="board-aura" id="board-aura" aria-hidden="true"></div>
+          <div class="board-hint" id="board-hint">Drag to orbit · Click pad</div>
           <div class="board-3d" id="board-3d"></div>
         </div>
         <div class="pin-inspector" id="pin-inspector">
@@ -175,6 +176,7 @@
         <div class="tabs" role="tablist">
           <button type="button" class="tab active" role="tab" data-tab="lights" aria-selected="true">Lights</button>
           <button type="button" class="tab" role="tab" data-tab="xmao" aria-selected="false">Pins</button>
+          <button type="button" class="tab" role="tab" data-tab="i2s" aria-selected="false">I2S</button>
           <button type="button" class="tab" role="tab" data-tab="memory" aria-selected="false">Memory</button>
           <button type="button" class="tab" role="tab" data-tab="stats" aria-selected="false">Stats</button>
           <button type="button" class="tab" role="tab" data-tab="sim" aria-selected="false">Sim I/O</button>
@@ -182,6 +184,7 @@
         <div class="tab-panels">
           <div class="tab-panel active" id="tab-lights"></div>
           <div class="tab-panel" id="tab-xmao"></div>
+          <div class="tab-panel" id="tab-i2s"></div>
           <div class="tab-panel" id="tab-memory"></div>
           <div class="tab-panel" id="tab-stats"></div>
           <div class="tab-panel" id="tab-sim"></div>

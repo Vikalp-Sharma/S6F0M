@@ -70,7 +70,7 @@ for name, desc, builtin in FOGS_META:
     })
 
 embedded_data = json.dumps(
-    {"version": "0.2.1", "examples": examples, "fogs": fogs},
+    {"version": "0.2.2", "examples": examples, "fogs": fogs},
     ensure_ascii=False,
     separators=(",", ":"),
 ).replace("</", "<\\/")

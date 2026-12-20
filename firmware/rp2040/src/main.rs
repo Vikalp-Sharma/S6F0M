@@ -12,7 +12,6 @@ use core::arch::global_asm;
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
-use s6vm::vm::Value;
 use s6vm::{
     is_adc_pin, is_board_pin, is_led_pin, pwm_slice_channel, BResult, Board, PinMode, Vm,
     FLASH_BASE, MAX_NEO_PIXELS, PROGRAM_FLASH_OFFSET,
@@ -46,9 +45,12 @@ static mut USB_ALLOC: Option<UsbBusAllocator<UsbBus>> = None;
 static mut USB_SERIAL: Option<SerialPort<'static, UsbBus>> = None;
 static mut USB_DEV: Option<UsbDevice<'static, UsbBus>> = None;
 
-// Live LED control over USB CDC (Workbench Lights tab).
-// Host lines: "@s6 light rgb R G B", "@s6 light neo R G B", "@s6 run".
-const MAX_USB_CMD: usize = 48;
+// Live LED, Pin I/O, and PIO1 I2S control over USB CDC.
+// Host lines:
+//   "@s6 light rgb|neo R G B", "@s6 run", "@s6 info"
+//   "@s6 pin in D0", "@s6 pin out D0 1650", "@s6 pin off D0|all", "@s6 pin poll"
+//   "@s6 i2s start <preset> <rate> <freq> <vol> <wave>", "@s6 i2s stop"
+const MAX_USB_CMD: usize = 64;
 static mut USB_CMD_BUF: [u8; MAX_USB_CMD] = [0; MAX_USB_CMD];
 static mut USB_CMD_LEN: usize = 0;
 static mut LIVE_MODE: bool = false;
@@ -58,6 +60,47 @@ static mut LIVE_G: u8 = 0;
 static mut LIVE_B: u8 = 0;
 static mut LIVE_DIRTY: bool = false;
 static mut INFO_REQ: bool = false;
+
+// Pending pin command slot (single-core cooperative dispatch)
+static mut PIN_CMD_PENDING: bool = false;
+static mut PIN_CMD_KIND: u8 = 0; // 1=in, 2=out, 3=off, 4=off_all, 5=poll
+static mut PIN_CMD_IDX: u8 = 0;  // 0..10 (D0..D10)
+static mut PIN_CMD_MV: u16 = 0;  // 0..3300 mV
+static mut PIN_POLL_PENDING: bool = false;
+
+// Pending I2S command slot
+static mut I2S_CMD_PENDING: bool = false;
+static mut I2S_CMD_START: bool = false;
+static mut I2S_CMD_PRESET: u8 = 0;
+static mut I2S_CMD_RATE: u32 = 44_100;
+static mut I2S_CMD_FREQ: u32 = 440;
+static mut I2S_CMD_VOL: u8 = 40;
+static mut I2S_CMD_WAVE: u8 = 0; // 0=sine, 1=square, 2=saw
+
+const D_PIN_GPIO: [u8; 11] = [26, 27, 28, 29, 6, 7, 0, 1, 2, 4, 3];
+const D_PIN_NAME: [&str; 11] = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"];
+// (bclk_d, lrclk_d, dout_d) — note bclk and lrclk MUST be adjacent GPIOs for 2-bit PIO side-set.
+const I2S_PRESETS: [(u8, u8, u8); 3] = [
+    (0, 1, 2),   // D0=GPIO26 BCLK, D1=GPIO27 LRCLK, D2=GPIO28 DOUT
+    (8, 10, 9),  // D8=GPIO2  BCLK, D10=GPIO3 LRCLK, D9=GPIO4  DOUT
+    (4, 5, 10),  // D4=GPIO6  BCLK, D5=GPIO7  LRCLK, D10=GPIO3 DOUT
+];
+const SINE64: [i16; 64] = [
+    0, 3211, 6392, 9512, 12539, 15446, 18204, 20787,
+    23170, 25329, 27245, 28898, 30273, 31356, 32137, 32609,
+    32767, 32609, 32137, 31356, 30273, 28898, 27245, 25329,
+    23170, 20787, 18204, 15446, 12539, 9512, 6392, 3211,
+    0, -3211, -6392, -9512, -12539, -15446, -18204, -20787,
+    -23170, -25329, -27245, -28898, -30273, -31356, -32137, -32609,
+    -32767, -32609, -32137, -31356, -30273, -28898, -27245, -25329,
+    -23170, -20787, -18204, -15446, -12539, -9512, -6392, -3211,
+];
+
+const PIN_MIN_INTERVAL_US: u32 = 100_000;
+const PIN_GLOBAL_WINDOW_US: u32 = 1_000_000;
+const PIN_GLOBAL_MAX_CMDS: u8 = 8;
+const PIN_POLL_MIN_US: u32 = 180_000;
+const I2S_MIN_INTERVAL_US: u32 = 150_000;
 
 fn usb_init() {
     unsafe {
@@ -173,6 +216,42 @@ fn parse_dec_byte(s: &[u8]) -> Option<u8> {
     Some(v as u8)
 }
 
+fn parse_dec_u32(s: &[u8]) -> Option<u32> {
+    if s.is_empty() || s.len() > 9 {
+        return None;
+    }
+    let mut v: u32 = 0;
+    for &c in s {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        v = v.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+    }
+    Some(v)
+}
+
+fn parse_d_pin(s: &[u8]) -> Option<u8> {
+    if s.len() < 2 || (s[0] != b'D' && s[0] != b'd') {
+        return None;
+    }
+    let n = parse_dec_u32(&s[1..])?;
+    if n <= 10 { Some(n as u8) } else { None }
+}
+
+fn next_tok<'a>(s: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    while *pos < s.len() && s[*pos] == b' ' {
+        *pos += 1;
+    }
+    if *pos >= s.len() {
+        return None;
+    }
+    let start = *pos;
+    while *pos < s.len() && s[*pos] != b' ' {
+        *pos += 1;
+    }
+    Some(&s[start..*pos])
+}
+
 fn parse_usb_command(line: &[u8]) -> bool {
     unsafe {
         if line == b"@s6 run" || line == b"@s6 resume" {
@@ -182,6 +261,72 @@ fn parse_usb_command(line: &[u8]) -> bool {
         }
         if line == b"@s6 info" {
             INFO_REQ = true;
+            return true;
+        }
+        if line == b"@s6 pin poll" {
+            PIN_POLL_PENDING = true;
+            return true;
+        }
+        if line.len() > 8 && &line[..8] == b"@s6 pin " {
+            let mut pos = 8;
+            let op = match next_tok(line, &mut pos) { Some(t) => t, None => return false };
+            if op == b"in" {
+                let p = match next_tok(line, &mut pos).and_then(parse_d_pin) { Some(v) => v, None => return false };
+                PIN_CMD_KIND = 1;
+                PIN_CMD_IDX = p;
+                PIN_CMD_MV = 0;
+                PIN_CMD_PENDING = true;
+                return true;
+            }
+            if op == b"out" {
+                let p = match next_tok(line, &mut pos).and_then(parse_d_pin) { Some(v) => v, None => return false };
+                let mv = match next_tok(line, &mut pos).and_then(parse_dec_u32) { Some(v) if v <= 3300 => v as u16, _ => return false };
+                PIN_CMD_KIND = 2;
+                PIN_CMD_IDX = p;
+                PIN_CMD_MV = mv;
+                PIN_CMD_PENDING = true;
+                return true;
+            }
+            if op == b"off" {
+                let tok = match next_tok(line, &mut pos) { Some(t) => t, None => return false };
+                if tok == b"all" {
+                    PIN_CMD_KIND = 4;
+                    PIN_CMD_IDX = 0;
+                    PIN_CMD_PENDING = true;
+                    return true;
+                }
+                let p = match parse_d_pin(tok) { Some(v) => v, None => return false };
+                PIN_CMD_KIND = 3;
+                PIN_CMD_IDX = p;
+                PIN_CMD_PENDING = true;
+                return true;
+            }
+            return false;
+        }
+        if line == b"@s6 i2s stop" {
+            I2S_CMD_START = false;
+            I2S_CMD_PENDING = true;
+            return true;
+        }
+        if line.len() > 14 && &line[..14] == b"@s6 i2s start " {
+            let mut pos = 14;
+            let preset = match next_tok(line, &mut pos).and_then(parse_dec_u32) { Some(v) if v < 3 => v as u8, _ => return false };
+            let rate = match next_tok(line, &mut pos).and_then(parse_dec_u32) { Some(v) if (8000..=48000).contains(&v) => v, _ => return false };
+            let freq = match next_tok(line, &mut pos).and_then(parse_dec_u32) { Some(v) if (50..=8000).contains(&v) => v, _ => return false };
+            let vol = match next_tok(line, &mut pos).and_then(parse_dec_u32) { Some(v) if v <= 100 => v as u8, _ => return false };
+            let wave = match next_tok(line, &mut pos) {
+                Some(b"square") | Some(b"1") => 1u8,
+                Some(b"saw") | Some(b"2") => 2u8,
+                Some(b"sine") | Some(b"0") | None => 0u8,
+                _ => return false,
+            };
+            I2S_CMD_PRESET = preset;
+            I2S_CMD_RATE = rate;
+            I2S_CMD_FREQ = freq;
+            I2S_CMD_VOL = vol;
+            I2S_CMD_WAVE = wave;
+            I2S_CMD_START = true;
+            I2S_CMD_PENDING = true;
             return true;
         }
         // "@s6 light rgb 255 0 0" or "@s6 light neo 0 255 255"
@@ -415,6 +560,7 @@ const UART0_BASE: usize = 0x4003_4000;
 const ADC_BASE: usize = 0x4004_c000;
 const PWM_BASE: usize = 0x4005_0000;
 const PIO0_BASE: usize = 0x5020_0000;
+const PIO1_BASE: usize = 0x5030_0000;
 const SPI0_BASE: usize = 0x4003_c000;
 const PPB_AIRCR: usize = 0xe000_ed0c;
 
@@ -437,12 +583,13 @@ fn unreset(bit: u32) {
 }
 
 fn peripheral_resets() {
-    // ADC, IO_BANK0, PADS_BANK0, PIO0, PWM, SPI0, UART0. PLLs, clocks and USB
+    // ADC, IO_BANK0, PADS_BANK0, PIO0, PIO1, PWM, SPI0, UART0. PLLs, clocks and USB
     // are set up by rp2040-hal in usb_init().
     unreset(0);
     unreset(5);
     unreset(8);
     unreset(10);
+    unreset(11);
     unreset(14);
     unreset(16);
     unreset(22);
@@ -594,6 +741,26 @@ struct Rp2040Board {
     last_ram_tenths: u32,
     last_mod_tenths: u32,
     last_budget_funcs: u32,
+    // Manual live pin control (0=sketch/auto, 1=in, 2=out, 3=i2s)
+    manual_dir: [u8; 30],
+    manual_mv: [u16; 30],
+    last_pin_us: [u32; 11],
+    last_pin_valid: u16,
+    pin_win_start: u32,
+    pin_win_count: u8,
+    poll_last_us: u32,
+    poll_last_valid: bool,
+    // PIO1 I2S master TX tone generator
+    i2s_active: bool,
+    i2s_preset: u8,
+    i2s_rate: u32,
+    i2s_freq: u32,
+    i2s_vol: u8,
+    i2s_wave: u8,
+    i2s_phase: u32,
+    i2s_phase_inc: u32,
+    i2s_last_us: u32,
+    i2s_last_valid: bool,
 }
 
 impl Rp2040Board {
@@ -619,6 +786,24 @@ impl Rp2040Board {
             last_ram_tenths: 0,
             last_mod_tenths: 0,
             last_budget_funcs: 0,
+            manual_dir: [0; 30],
+            manual_mv: [0; 30],
+            last_pin_us: [0; 11],
+            last_pin_valid: 0,
+            pin_win_start: 0,
+            pin_win_count: 0,
+            poll_last_us: 0,
+            poll_last_valid: false,
+            i2s_active: false,
+            i2s_preset: 0,
+            i2s_rate: 44_100,
+            i2s_freq: 440,
+            i2s_vol: 40,
+            i2s_wave: 0,
+            i2s_phase: 0,
+            i2s_phase_inc: 0,
+            i2s_last_us: 0,
+            i2s_last_valid: false,
         }
     }
 
@@ -848,7 +1033,7 @@ impl Rp2040Board {
         unsafe {
             INFO_REQ = false;
         }
-        say(self, "[s6f0m] info: v0.2 · RAM ");
+        say(self, "[s6f0m] info: v0.2.2 · RAM ");
         say_u32(self, self.last_ram_tenths / 10);
         say(self, ".");
         say_u32(self, self.last_ram_tenths % 10);
@@ -860,7 +1045,437 @@ impl Rp2040Board {
         say_u32(self, self.last_budget_funcs);
         say(self, "/200 · mode ");
         say(self, if unsafe { LIVE_MODE } { "live" } else { "run" });
-        say(self, "\r\n");
+        say(self, if self.i2s_active { " · i2s on\r\n" } else { "\r\n" });
+    }
+
+    // ---- Rate limiter, live pin I/O & mutual exclusion ----
+
+    fn pin_rate_ok(&mut self, d_idx: usize) -> bool {
+        let now = timer_us();
+        if (self.last_pin_valid & (1 << d_idx)) != 0
+            && now.wrapping_sub(self.last_pin_us[d_idx]) < PIN_MIN_INTERVAL_US
+        {
+            return false;
+        }
+        if self.pin_win_count == 0 || now.wrapping_sub(self.pin_win_start) >= PIN_GLOBAL_WINDOW_US {
+            self.pin_win_start = now;
+            self.pin_win_count = 1;
+        } else if self.pin_win_count >= PIN_GLOBAL_MAX_CMDS {
+            return false;
+        } else {
+            self.pin_win_count += 1;
+        }
+        self.last_pin_us[d_idx] = now;
+        self.last_pin_valid |= 1 << d_idx;
+        true
+    }
+
+    fn adc_read_raw_unchecked(&mut self, gpio: u8) -> Option<u16> {
+        if !is_adc_pin(gpio) {
+            return None;
+        }
+        self.pwm_active &= !(1 << gpio);
+        pad_analog(gpio);
+        let channel = (gpio - 26) as u32;
+        let sel = 1u32 | (channel << 12);
+        unsafe {
+            wr(ADC_BASE + 0x00, sel);
+            delay_us(10);
+            let t0 = timer_us();
+            while rd(ADC_BASE + 0x00) & (1 << 8) == 0 {
+                if timer_us().wrapping_sub(t0) > 5_000 {
+                    return None;
+                }
+            }
+            wr(ADC_BASE + 0x00, sel | (1 << 2)); // START_ONCE
+            let t1 = timer_us();
+            while rd(ADC_BASE + 0x00) & (1 << 8) == 0 {
+                if timer_us().wrapping_sub(t1) > 5_000 {
+                    return None;
+                }
+            }
+            Some((rd(ADC_BASE + 0x04) & 0xfff) as u16)
+        }
+    }
+
+    fn read_input_pin(&mut self, gpio: u8) -> (bool, i32, i32) {
+        pad_digital(gpio, PinMode::Look);
+        gpio_func(gpio, 5);
+        self.sio_oe(gpio, false);
+        delay_us(10);
+        let val = self.sio_in(gpio);
+        if is_adc_pin(gpio) {
+            if let Some(raw) = self.adc_read_raw_unchecked(gpio) {
+                // Restore digital input buffer after ADC sample so logic level stays readable.
+                pad_digital(gpio, PinMode::Look);
+                gpio_func(gpio, 5);
+                self.sio_oe(gpio, false);
+                let mv = ((raw as u32) * 3300 + 2047) / 4095;
+                return (val, raw as i32, mv as i32);
+            }
+            pad_digital(gpio, PinMode::Look);
+            gpio_func(gpio, 5);
+            self.sio_oe(gpio, false);
+        }
+        (val, -1, -1)
+    }
+
+    fn pwm_write_hw(&mut self, pin: u8, percent: f32) {
+        let mut duty = if percent.is_finite() { percent } else { 0.0 };
+        if duty < 0.0 {
+            duty = 0.0;
+        }
+        if duty > 100.0 {
+            duty = 100.0;
+        }
+        if is_led_pin(pin) {
+            duty = 100.0 - duty;
+        }
+        pad_digital(pin, PinMode::Drive);
+        gpio_func(pin, 4); // PWM
+        self.pwm_active |= 1 << pin;
+        let (slice, channel_b) = pwm_slice_channel(pin);
+        let base = PWM_BASE + 0x14 * slice as usize;
+        unsafe {
+            wr(base + 0x04, 125 << 4);
+            wr(base + 0x10, 999);
+            wr(base + 0x00, 1);
+            let count = if duty <= 0.0 {
+                0
+            } else if duty >= 100.0 {
+                1000
+            } else {
+                (duty * 10.0 + 0.5) as u32
+            };
+            let cur = rd(base + 0x0c);
+            let next = if channel_b {
+                (cur & 0x0000_ffff) | (count << 16)
+            } else {
+                (cur & 0xffff_0000) | count
+            };
+            wr(base + 0x0c, next);
+            let en = rd(PWM_BASE + 0xa0);
+            wr(PWM_BASE + 0xa0, en | (1 << slice));
+        }
+        self.modes[pin as usize] = PinMode::Drive as u8;
+    }
+
+    fn apply_pin_out_mv(&mut self, gpio: u8, mv: u16) -> u8 {
+        if mv == 0 {
+            self.pwm_active &= !(1 << gpio);
+            pad_digital(gpio, PinMode::Drive);
+            gpio_func(gpio, 5);
+            self.sio_out(gpio, false);
+            self.sio_oe(gpio, true);
+            self.modes[gpio as usize] = PinMode::Drive as u8;
+            0
+        } else if mv >= 3300 {
+            self.pwm_active &= !(1 << gpio);
+            pad_digital(gpio, PinMode::Drive);
+            gpio_func(gpio, 5);
+            self.sio_out(gpio, true);
+            self.sio_oe(gpio, true);
+            self.modes[gpio as usize] = PinMode::Drive as u8;
+            100
+        } else {
+            let pct = mv as f32 * 100.0 / 3300.0;
+            self.pwm_write_hw(gpio, pct);
+            ((mv as u32 * 100 + 1650) / 3300) as u8
+        }
+    }
+
+    fn pin_release_gpio(&mut self, gpio: u8) {
+        self.manual_dir[gpio as usize] = 0;
+        self.manual_mv[gpio as usize] = 0;
+        self.pwm_active &= !(1 << gpio);
+        pad_digital(gpio, PinMode::Look);
+        gpio_func(gpio, 5);
+        self.sio_oe(gpio, false);
+        self.modes[gpio as usize] = 0xff;
+    }
+
+    fn pin_service(&mut self) {
+        if unsafe { PIN_CMD_PENDING } {
+            let (kind, idx, mv) = unsafe {
+                PIN_CMD_PENDING = false;
+                (PIN_CMD_KIND, PIN_CMD_IDX, PIN_CMD_MV)
+            };
+            if kind == 4 {
+                for d in 0..11usize {
+                    let gpio = D_PIN_GPIO[d];
+                    if self.manual_dir[gpio as usize] != 3 {
+                        self.pin_release_gpio(gpio);
+                    }
+                }
+                say(self, "[s6f0m] pin all off\r\n");
+            } else if (idx as usize) < 11 {
+                let d = idx as usize;
+                let gpio = D_PIN_GPIO[d];
+                let name = D_PIN_NAME[d];
+                if !self.pin_rate_ok(d) {
+                    say(self, "[s6f0m] err: rate limit — wait 100 ms\r\n");
+                } else if self.manual_dir[gpio as usize] == 3 {
+                    say(self, "[s6f0m] err: ");
+                    say(self, name);
+                    say(self, " is in use by I2S — stop I2S first\r\n");
+                } else if kind == 1 {
+                    if self.manual_dir[gpio as usize] == 2 {
+                        say(self, "[s6f0m] err: ");
+                        say(self, name);
+                        say(self, " is outputting ");
+                        say_u32(self, self.manual_mv[gpio as usize] as u32);
+                        say(self, " mV — release Output before Input\r\n");
+                    } else {
+                        self.manual_dir[gpio as usize] = 1;
+                        self.manual_mv[gpio as usize] = 0;
+                        self.pwm_active &= !(1 << gpio);
+                        self.modes[gpio as usize] = PinMode::Look as u8;
+                        let (val, raw, got_mv) = self.read_input_pin(gpio);
+                        say(self, "[s6f0m] pin ");
+                        say(self, name);
+                        say(self, " in val=");
+                        say_u32(self, if val { 1 } else { 0 });
+                        say(self, " raw=");
+                        if raw >= 0 { say_u32(self, raw as u32); } else { say(self, "-1"); }
+                        say(self, " mv=");
+                        if got_mv >= 0 { say_u32(self, got_mv as u32); } else { say(self, "-1"); }
+                        say(self, "\r\n");
+                    }
+                } else if kind == 2 {
+                    if self.manual_dir[gpio as usize] == 1 {
+                        say(self, "[s6f0m] err: ");
+                        say(self, name);
+                        say(self, " is in Input mode — release Input before sending voltage\r\n");
+                    } else {
+                        let clamped = mv.min(3300);
+                        self.manual_dir[gpio as usize] = 2;
+                        self.manual_mv[gpio as usize] = clamped;
+                        let duty = self.apply_pin_out_mv(gpio, clamped);
+                        say(self, "[s6f0m] pin ");
+                        say(self, name);
+                        say(self, " out mv=");
+                        say_u32(self, clamped as u32);
+                        say(self, " duty=");
+                        say_u32(self, duty as u32);
+                        say(self, "\r\n");
+                    }
+                } else if kind == 3 {
+                    self.pin_release_gpio(gpio);
+                    say(self, "[s6f0m] pin ");
+                    say(self, name);
+                    say(self, " off\r\n");
+                }
+            }
+        }
+        if unsafe { PIN_POLL_PENDING } {
+            unsafe { PIN_POLL_PENDING = false; }
+            let now = timer_us();
+            if self.poll_last_valid && now.wrapping_sub(self.poll_last_us) < PIN_POLL_MIN_US {
+                return;
+            }
+            self.poll_last_us = now;
+            self.poll_last_valid = true;
+            let mut any = false;
+            say(self, "[s6f0m] pinpoll");
+            for d in 0..11usize {
+                let gpio = D_PIN_GPIO[d];
+                let md = self.manual_dir[gpio as usize];
+                if md == 0 {
+                    continue;
+                }
+                any = true;
+                say(self, " ");
+                say(self, D_PIN_NAME[d]);
+                if md == 1 {
+                    let (val, _raw, got_mv) = self.read_input_pin(gpio);
+                    say(self, ":in:");
+                    say_u32(self, if val { 1 } else { 0 });
+                    say(self, ":");
+                    if got_mv >= 0 { say_u32(self, got_mv as u32); } else { say(self, "-1"); }
+                } else if md == 2 {
+                    say(self, ":out:");
+                    say_u32(self, self.manual_mv[gpio as usize] as u32);
+                } else {
+                    say(self, ":i2s:1");
+                }
+            }
+            if !any {
+                say(self, " none");
+            }
+            say(self, "\r\n");
+        }
+    }
+
+    // ---- PIO1 16-bit Stereo I2S TX tone generator ----
+
+    fn i2s_stop_hw(&mut self) {
+        if !self.i2s_active {
+            return;
+        }
+        unsafe {
+            wr(PIO1_BASE + 0x00, 0);
+        }
+        let (bd, ld, dd) = I2S_PRESETS[self.i2s_preset as usize % 3];
+        for d in [bd, ld, dd] {
+            let gpio = D_PIN_GPIO[d as usize];
+            self.pin_release_gpio(gpio);
+        }
+        self.i2s_active = false;
+    }
+
+    fn i2s_next_word(&mut self) -> u32 {
+        let idx = (self.i2s_phase >> 26) as usize;
+        let base: i32 = match self.i2s_wave {
+            1 => if self.i2s_phase & 0x8000_0000 != 0 { 22_000 } else { -22_000 },
+            2 => ((self.i2s_phase >> 16) as i32) - 32_768,
+            _ => SINE64[idx] as i32,
+        };
+        let sample = ((base * self.i2s_vol as i32) / 100).clamp(-32_767, 32_767) as i16;
+        self.i2s_phase = self.i2s_phase.wrapping_add(self.i2s_phase_inc);
+        let u = sample as u16 as u32;
+        (u << 16) | u
+    }
+
+    fn i2s_configure_pio1(&mut self, bclk_gpio: u8, dout_gpio: u8, rate_hz: u32) -> bool {
+        let lrclk_gpio = bclk_gpio + 1;
+        let div_q8 = (125_000_000u64 << 8) / (rate_hz as u64 * 64);
+        let div_int = (div_q8 >> 8).clamp(1, 65_535) as u32;
+        let div_frac = (div_q8 & 0xff) as u32;
+        unsafe {
+            wr(PIO1_BASE + 0x00, 0);
+            wr(PIO1_BASE + 0x00, (1 << 4) | (1 << 8));
+            wr(PIO1_BASE + 0x00, 0);
+
+            // 16-bit stereo Philips-style I2S TX (side_set 2: bit0=BCLK, bit1=LRCLK, 64 cycles/frame).
+            wr(PIO1_BASE + 0x48, 0x7001); // 0: out pins, 1    side 0b10
+            wr(PIO1_BASE + 0x4c, 0x1840); // 1: jmp x--, 0     side 0b11
+            wr(PIO1_BASE + 0x50, 0x6001); // 2: out pins, 1    side 0b00
+            wr(PIO1_BASE + 0x54, 0xa822); // 3: mov x, y       side 0b01
+            wr(PIO1_BASE + 0x58, 0x6001); // 4: out pins, 1    side 0b00
+            wr(PIO1_BASE + 0x5c, 0x0844); // 5: jmp x--, 4     side 0b01
+            wr(PIO1_BASE + 0x60, 0x7001); // 6: out pins, 1    side 0b10
+            wr(PIO1_BASE + 0x64, 0xb822); // 7: mov x, y       side 0b11
+
+            wr(PIO1_BASE + 0xc8, (div_int << 16) | (div_frac << 8));
+            // EXECCTRL: SIDE_EN=0, WRAP_TOP=7, WRAP_BOTTOM=0.
+            wr(PIO1_BASE + 0xcc, 0x0000_7000);
+            // Reset TX FIFO, then FJOIN_TX | PULL_THRESH=32 (0) | MSB-first | AUTOPULL.
+            wr(PIO1_BASE + 0xd0, 0);
+            wr(PIO1_BASE + 0xd0, 0x4002_0000);
+
+            // Configure pin directions for BCLK+LRCLK then DOUT.
+            wr(PIO1_BASE + 0xdc, (2 << 26) | ((bclk_gpio as u32) << 5));
+            wr(PIO1_BASE + 0xd8, 0xe083); // SET PINDIRS, 3
+            wr(PIO1_BASE + 0xdc, (1 << 26) | (dout_gpio as u32) << 5);
+            wr(PIO1_BASE + 0xd8, 0xe081); // SET PINDIRS, 1
+
+            // Final PINCTRL: SIDESET_COUNT=2, OUT_COUNT=1, SIDESET_BASE=bclk, OUT_BASE=dout.
+            wr(
+                PIO1_BASE + 0xdc,
+                (2 << 29) | (1 << 20) | ((bclk_gpio as u32) << 10) | (dout_gpio as u32),
+            );
+            wr(PIO1_BASE + 0xd8, 0xe04e); // SET Y, 14
+            wr(PIO1_BASE + 0xd8, 0xe02e); // SET X, 14
+            wr(PIO1_BASE + 0xd8, 0x0000); // JMP 0
+
+            // Connect pads to PIO1 (F7).
+            pad_digital_strong(bclk_gpio);
+            pad_digital_strong(lrclk_gpio);
+            pad_digital_strong(dout_gpio);
+            gpio_func(bclk_gpio, 7);
+            gpio_func(lrclk_gpio, 7);
+            gpio_func(dout_gpio, 7);
+
+            for _ in 0..8 {
+                let w = self.i2s_next_word();
+                if rd(PIO1_BASE + 0x04) & (1 << 16) != 0 {
+                    break;
+                }
+                wr(PIO1_BASE + 0x10, w);
+            }
+            wr(PIO1_BASE + 0x00, 1);
+        }
+        true
+    }
+
+    fn i2s_service(&mut self) {
+        if unsafe { I2S_CMD_PENDING } {
+            let (start, preset, rate, freq, vol, wave) = unsafe {
+                I2S_CMD_PENDING = false;
+                (I2S_CMD_START, I2S_CMD_PRESET, I2S_CMD_RATE, I2S_CMD_FREQ, I2S_CMD_VOL, I2S_CMD_WAVE)
+            };
+            let now = timer_us();
+            if self.i2s_last_valid && now.wrapping_sub(self.i2s_last_us) < I2S_MIN_INTERVAL_US {
+                say(self, "[s6f0m] err: I2S rate limit — wait 150 ms\r\n");
+            } else {
+                self.i2s_last_us = now;
+                self.i2s_last_valid = true;
+                if !start {
+                    self.i2s_stop_hw();
+                    say(self, "[s6f0m] i2s off\r\n");
+                } else {
+                    let (bd, ld, dd) = I2S_PRESETS[preset as usize % 3];
+                    let bg = D_PIN_GPIO[bd as usize];
+                    let lg = D_PIN_GPIO[ld as usize];
+                    let dg = D_PIN_GPIO[dd as usize];
+                    let busy = [bg, lg, dg].iter().any(|&g| {
+                        let md = self.manual_dir[g as usize];
+                        md == 1 || md == 2
+                    });
+                    if busy {
+                        say(self, "[s6f0m] err: I2S preset pin locked as Input/Output — release it first\r\n");
+                    } else if lg != bg + 1 {
+                        say(self, "[s6f0m] err: I2S BCLK and LRCLK must be adjacent GPIOs\r\n");
+                    } else {
+                        if self.i2s_active {
+                            self.i2s_stop_hw();
+                        }
+                        self.i2s_preset = preset;
+                        self.i2s_rate = rate;
+                        self.i2s_freq = freq;
+                        self.i2s_vol = vol;
+                        self.i2s_wave = wave;
+                        self.i2s_phase = 0;
+                        self.i2s_phase_inc = (((freq as u64) << 32) / (rate as u64)) as u32;
+                        for g in [bg, lg, dg] {
+                            self.pwm_active &= !(1 << g);
+                            self.manual_dir[g as usize] = 3;
+                            self.manual_mv[g as usize] = 0;
+                        }
+                        let _ = self.i2s_configure_pio1(bg, dg, rate);
+                        self.i2s_active = true;
+                        say(self, "[s6f0m] i2s on p=");
+                        say_u32(self, preset as u32);
+                        say(self, " rate=");
+                        say_u32(self, rate);
+                        say(self, " freq=");
+                        say_u32(self, freq);
+                        say(self, " vol=");
+                        say_u32(self, vol as u32);
+                        say(self, " wave=");
+                        say(self, match wave { 1 => "square", 2 => "saw", _ => "sine" });
+                        say(self, " bclk=");
+                        say(self, D_PIN_NAME[bd as usize]);
+                        say(self, " lrclk=");
+                        say(self, D_PIN_NAME[ld as usize]);
+                        say(self, " dout=");
+                        say(self, D_PIN_NAME[dd as usize]);
+                        say(self, "\r\n");
+                    }
+                }
+            }
+        }
+        if self.i2s_active {
+            // Keep the 8-word PIO1 TX FIFO topped up continuously.
+            let mut n = 0u8;
+            while unsafe { rd(PIO1_BASE + 0x04) & (1 << 16) == 0 } && n < 8 {
+                let w = self.i2s_next_word();
+                unsafe {
+                    wr(PIO1_BASE + 0x10, w);
+                }
+                n += 1;
+            }
+        }
     }
 
     // Apply the latest Workbench Lights command to the real onboard LEDs.
@@ -911,12 +1526,16 @@ impl Rp2040Board {
         while unsafe { LIVE_MODE } {
             usb_poll();
             self.info_service();
+            self.pin_service();
+            self.i2s_service();
             if unsafe { LIVE_DIRTY } {
                 self.live_apply();
             }
+            let wait_us = if self.i2s_active { 80 } else { 1_000 };
             let t0 = timer_us();
-            while timer_us().wrapping_sub(t0) < 1_000 {
+            while timer_us().wrapping_sub(t0) < wait_us {
                 usb_poll();
+                self.i2s_service();
             }
         }
         if self.saved_neo_active {
@@ -949,6 +1568,9 @@ impl Rp2040Board {
 impl Board for Rp2040Board {
     fn gpio_mode(&mut self, pin: u8, mode: PinMode) -> BResult<()> {
         pin_valid(pin)?;
+        if self.manual_dir[pin as usize] != 0 {
+            return Ok(());
+        }
         self.pwm_active &= !(1 << pin);
         pad_digital(pin, mode);
         gpio_func(pin, 5); // SIO
@@ -967,6 +1589,9 @@ impl Board for Rp2040Board {
 
     fn gpio_write(&mut self, pin: u8, high: bool) -> BResult<()> {
         pin_valid(pin)?;
+        if self.manual_dir[pin as usize] != 0 {
+            return Ok(());
+        }
         // lume() works without a separate knot(..., drive) and also reclaims pins from PWM.
         if self.modes[pin as usize] != PinMode::Drive as u8 || (self.pwm_active & (1 << pin)) != 0 {
             self.pwm_active &= !(1 << pin);
@@ -987,6 +1612,9 @@ impl Board for Rp2040Board {
 
     fn gpio_toggle(&mut self, pin: u8) -> BResult<()> {
         pin_valid(pin)?;
+        if self.manual_dir[pin as usize] != 0 {
+            return Ok(());
+        }
         if self.modes[pin as usize] != PinMode::Drive as u8 {
             return Err("flip needs a pin configured as drive");
         }
@@ -1004,49 +1632,10 @@ impl Board for Rp2040Board {
 
     fn pwm_write(&mut self, pin: u8, percent: f32) -> BResult<()> {
         pin_valid(pin)?;
-        let mut duty = if percent.is_finite() { percent } else { 0.0 };
-        if duty < 0.0 {
-            duty = 0.0;
+        if self.manual_dir[pin as usize] != 0 {
+            return Ok(());
         }
-        if duty > 100.0 {
-            duty = 100.0;
-        }
-        if is_led_pin(pin) {
-            duty = 100.0 - duty;
-        }
-        pad_digital(pin, PinMode::Drive);
-        gpio_func(pin, 4); // PWM
-        self.pwm_active |= 1 << pin;
-        let (slice, channel_b) = pwm_slice_channel(pin);
-        // PWM slice registers start at PWM_BASE + 0x14 * slice:
-        //   +0x00 CSR, +0x04 DIV, +0x08 CTR, +0x0c CC, +0x10 TOP.
-        // The global enable register PWM_EN is at PWM_BASE + 0xA0.
-        let base = PWM_BASE + 0x14 * slice as usize;
-        unsafe {
-            // DIV integer part lives in bits 19:4: 125 -> 1 MHz counter.
-            wr(base + 0x04, 125 << 4);
-            wr(base + 0x10, 999); // TOP = 999 -> 1 kHz PWM
-            wr(base + 0x00, 1); // CSR: EN, free-running, no inversion
-            let count = if duty <= 0.0 {
-                0
-            } else if duty >= 100.0 {
-                1000
-            } else {
-                (duty * 10.0 + 0.5) as u32
-            };
-            let cur = rd(base + 0x0c);
-            let next = if channel_b {
-                (cur & 0x0000_ffff) | (count << 16)
-            } else {
-                (cur & 0xffff_0000) | count
-            };
-            wr(base + 0x0c, next);
-            // Enable only this slice; keep other slices running (slice 0 has
-            // both onboard green A and red B, slice 4 has blue B).
-            let en = rd(PWM_BASE + 0xa0);
-            wr(PWM_BASE + 0xa0, en | (1 << slice));
-        }
-        self.modes[pin as usize] = PinMode::Drive as u8;
+        self.pwm_write_hw(pin, percent);
         Ok(())
     }
 
@@ -1060,27 +1649,16 @@ impl Board for Rp2040Board {
         if !is_adc_pin(pin) {
             return Err("sense/volt need an ADC pin (D0..D3)");
         }
-        self.pwm_active &= !(1 << pin);
-        pad_analog(pin);
-        let channel = (pin - 26) as u32;
-        let sel = 1u32 | (channel << 12); // EN | AINSEL
-        unsafe {
-            wr(ADC_BASE + 0x00, sel);
-            let t0 = timer_us();
-            while rd(ADC_BASE + 0x00) & (1 << 8) == 0 {
-                if timer_us().wrapping_sub(t0) > 5_000 {
-                    return Err("ADC not ready");
-                }
-            }
-            wr(ADC_BASE + 0x00, sel | (1 << 2)); // START_ONCE (bit 2, NOT bit 3 START_MANY!)
-            let t1 = timer_us();
-            while rd(ADC_BASE + 0x00) & (1 << 8) == 0 {
-                if timer_us().wrapping_sub(t1) > 5_000 {
-                    return Err("ADC conversion timed out");
-                }
-            }
-            Ok((rd(ADC_BASE + 0x04) & 0xfff) as f32)
+        if self.manual_dir[pin as usize] == 2 || self.manual_dir[pin as usize] == 3 {
+            return Ok(self.manual_mv[pin as usize] as f32 * 4095.0 / 3300.0);
         }
+        let raw = self.adc_read_raw_unchecked(pin).ok_or("ADC conversion timed out")?;
+        if self.manual_dir[pin as usize] == 1 {
+            pad_digital(pin, PinMode::Look);
+            gpio_func(pin, 5);
+            self.sio_oe(pin, false);
+        }
+        Ok(raw as f32)
     }
 
     fn temp_c(&mut self) -> BResult<f32> {
@@ -1110,6 +1688,8 @@ impl Board for Rp2040Board {
 
     fn delay_ms(&mut self, ms: f32) {
         self.info_service();
+        self.pin_service();
+        self.i2s_service();
         if unsafe { LIVE_MODE } {
             self.live_service();
         }
@@ -1123,11 +1703,14 @@ impl Board for Rp2040Board {
         };
         let mut remaining = us;
         while remaining > 0 {
-            let step = remaining.min(1_000);
+            let max_step = if self.i2s_active { 80 } else { 1_000 };
+            let step = remaining.min(max_step);
             let step_start = timer_us();
             while timer_us().wrapping_sub(step_start) < step {
                 usb_poll();
                 self.info_service();
+                self.pin_service();
+                self.i2s_service();
                 if unsafe { LIVE_MODE } {
                     self.live_service();
                 }
@@ -1136,6 +1719,8 @@ impl Board for Rp2040Board {
         }
         usb_poll();
         self.info_service();
+        self.pin_service();
+        self.i2s_service();
     }
 
     fn millis(&mut self) -> f32 {
@@ -1541,10 +2126,12 @@ fn idle_loop(board: &mut Rp2040Board) -> ! {
     loop {
         usb_poll();
         board.info_service();
+        board.pin_service();
+        board.i2s_service();
         if unsafe { LIVE_MODE } {
             board.live_service();
         }
-        delay_us(1_000);
+        delay_us(if board.i2s_active { 80 } else { 1_000 });
     }
 }
 
@@ -1552,7 +2139,7 @@ fn idle_loop(board: &mut Rp2040Board) -> ! {
 pub extern "C" fn rust_entry() -> ! {
     let mut board = Rp2040Board::new();
     board.init_hardware();
-    say(&mut board, "\r\nS6F0M RP2040 runtime v0.2 · USB CDC 2e8a:000a\r\n");
+    say(&mut board, "\r\nS6F0M RP2040 runtime v0.2.2 · USB CDC 2e8a:000a\r\n");
 
     let len = match module_len_at_flash() {
         Some(len) => len,
@@ -1613,6 +2200,8 @@ pub extern "C" fn rust_entry() -> ! {
         Some(pool) => loop {
             usb_poll();
             board.info_service();
+            board.pin_service();
+            board.i2s_service();
             if unsafe { LIVE_MODE } {
                 board.live_service();
             }

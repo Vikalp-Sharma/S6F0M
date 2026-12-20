@@ -112,9 +112,18 @@
     logSearch: '',
     logTs: false,
     logs: [],
-    boardView: 'front',
+    boardView: 'tilt',
+    boardRx: 20,
+    boardRy: -26,
     selectedPin: 'D0',
     pins: [],
+    pinCtrl: {},
+    pinHist: {},
+    pinCmdTimes: [],
+    pinLastAt: {},
+    rlMsg: '',
+    rlUntil: 0,
+    i2s: { active: false, preset: 0, rate: 44100, freq: 440, vol: 40, wave: 'sine', lastAt: 0 },
     lights: { rgb: { r: 0, g: 0, b: 0 }, neo: { r: 0, g: 0, b: 0 } },
     lightTarget: 'rgb',
     lightHue: 0,
@@ -660,12 +669,68 @@
     NEOPIX: { gpio: 'GPIO12', caps: 'Onboard WS2812 Data · NEOPWR GPIO11', snips: [['neo', 'neo(0, 255, 255)'], ['off', 'neooff()']] }
   };
 
+  var I2S_PRESETS = [
+    { id: 0, label: 'D0 / D1 / D2', bclk: 'D0', lrclk: 'D1', dout: 'D2', gpios: 'GPIO26 / 27 / 28' },
+    { id: 1, label: 'D8 / D10 / D9', bclk: 'D8', lrclk: 'D10', dout: 'D9', gpios: 'GPIO2 / 3 / 4' },
+    { id: 2, label: 'D4 / D5 / D10', bclk: 'D4', lrclk: 'D5', dout: 'D10', gpios: 'GPIO6 / 7 / 3' }
+  ];
+  var PIN_ORDER = ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10'];
+  function i2sOwnedPins() {
+    if (!state.i2s.active) return {};
+    var p = I2S_PRESETS[state.i2s.preset] || I2S_PRESETS[0];
+    var m = {}; m[p.bclk] = 'BCLK'; m[p.lrclk] = 'LRCLK'; m[p.dout] = 'DOUT'; return m;
+  }
+  function getPinState(name) {
+    if (!state.pinCtrl[name]) state.pinCtrl[name] = { mode: 'off', mv: 1650, inVal: 0, inMv: -1 };
+    return state.pinCtrl[name];
+  }
+  function pushPinHist(name, v) {
+    if (!state.pinHist[name]) state.pinHist[name] = [];
+    var arr = state.pinHist[name];
+    arr.push(v);
+    if (arr.length > 32) arr.shift();
+  }
+  function flagRateLimit(msg) {
+    state.rlMsg = msg;
+    state.rlUntil = Date.now() + 1400;
+    updateRlBar();
+    setTimeout(updateRlBar, 1450);
+  }
+  function updateRlBar() {
+    var el = $('#rl-bar');
+    if (!el) return;
+    var hit = Date.now() < state.rlUntil;
+    el.classList.toggle('hit', hit);
+    el.lastElementChild.textContent = hit ? state.rlMsg : 'Limit: 100 ms/pin · max 8 cmds/s';
+  }
+  function allowPinRate(pin) {
+    var now = Date.now();
+    if (state.pinLastAt[pin] && now - state.pinLastAt[pin] < 100) {
+      flagRateLimit('Throttled ' + pin + ' (' + (100 - (now - state.pinLastAt[pin])) + ' ms)');
+      return false;
+    }
+    state.pinCmdTimes = state.pinCmdTimes.filter(function (t) { return now - t < 1000; });
+    if (state.pinCmdTimes.length >= 8) {
+      flagRateLimit('Throttled: max 8 pin cmds/sec');
+      return false;
+    }
+    state.pinLastAt[pin] = now;
+    state.pinCmdTimes.push(now);
+    return true;
+  }
+
   function selectPin(pin) {
     state.selectedPin = pin;
     var meta = PINS_META[pin] || { gpio: pin, caps: 'XIAO RP2040', snips: [] };
     var p = state.pins.filter(function (x) { return x.name === pin; })[0];
+    var pc = state.pinCtrl[pin];
+    var i2sRole = i2sOwnedPins()[pin];
+    var statusTxt = i2sRole ? ('I2S ' + i2sRole + ' · locked')
+      : (pc && pc.mode === 'in') ? ('INPUT · ' + (pc.inVal ? 'HIGH' : 'LOW') + (pc.inMv >= 0 ? ' · ' + (pc.inMv / 1000).toFixed(2) + 'V' : ''))
+      : (pc && pc.mode === 'out') ? ('OUT · ' + (pc.mv / 1000).toFixed(2) + 'V')
+      : p ? (p.dir + ' · ' + p.value) : '';
     $('#sel-pin-name').textContent = pin + ' · ' + meta.gpio;
-    $('#sel-pin-caps').textContent = p ? (p.dir + ' · ' + p.value + ' — ' + meta.caps) : meta.caps;
+    $('#sel-pin-caps').textContent = statusTxt ? (statusTxt + ' — ' + meta.caps) : meta.caps;
     var acts = $('#sel-pin-actions');
     acts.innerHTML = meta.snips.map(function (s) {
       return '<button type="button" class="mini-btn" data-snip="' + esc(s[1]) + '">' + esc(s[0]) + '</button>';
@@ -674,6 +739,7 @@
       b.addEventListener('click', function () { insertText(b.getAttribute('data-snip') + '\n'); });
     });
     renderBoard();
+    renderPins();
   }
 
   function rgb255Css(r, g, b) {
@@ -686,6 +752,24 @@
   function getOnboardNeo255() {
     var neo = state.lights.neo || { r: 0, g: 0, b: 0 };
     return [Math.round(neo.r), Math.round(neo.g), Math.round(neo.b)];
+  }
+
+  function applyBoardTransform(smooth) {
+    var scene = $('#xiao-scene');
+    if (!scene) return;
+    scene.classList.toggle('smooth', !!smooth);
+    var rx = state.boardRx, ry = state.boardRy;
+    scene.style.transform = 'rotateX(' + rx.toFixed(1) + 'deg) rotateY(' + ry.toFixed(1) + 'deg)';
+    // Explicit face visibility switching avoids WebKitGTK software-compositing backface bugs.
+    var front = scene.querySelector('.xiao-front');
+    var back = scene.querySelector('.xiao-back');
+    if (front && back) {
+      var facingFront = Math.cos(ry * Math.PI / 180) * Math.cos(rx * Math.PI / 180) >= 0;
+      front.style.visibility = facingFront ? 'visible' : 'hidden';
+      front.style.pointerEvents = facingFront ? 'auto' : 'none';
+      back.style.visibility = facingFront ? 'hidden' : 'visible';
+      back.style.pointerEvents = facingFront ? 'none' : 'auto';
+    }
   }
 
   function renderBoard() {
@@ -710,14 +794,22 @@
 
     var aura = $('#board-aura');
     if (aura) {
-      if (neoOn) { aura.style.background = neoCol; aura.style.opacity = '0.26'; }
+      if (neoOn) { aura.style.background = neoCol; aura.style.opacity = '0.28'; }
       else if (rgbOn) { aura.style.background = rgbCol; aura.style.opacity = '0.22'; }
       else { aura.style.opacity = '0'; }
     }
 
+    var owned = i2sOwnedPins();
+    var ctrlSig = PIN_ORDER.map(function (n) {
+      var c = state.pinCtrl[n];
+      return c ? (c.mode + ':' + c.mv + ':' + c.inVal + ':' + c.inMv) : '';
+    }).join(',');
     var pinSig = state.pins.map(function (p) { return p.name + ':' + p.dir + ':' + p.value; }).join(',');
-    var key = state.boardView + '|' + state.selectedPin + '|' + rgbCol + '|' + neoCol + '|' + pinSig;
-    if (key === lastBoardKey) return;
+    var key = state.selectedPin + '|' + rgbCol + '|' + neoCol + '|' + pinSig + '|' + ctrlSig + '|' + JSON.stringify(owned);
+    if (key === lastBoardKey) {
+      applyBoardTransform(false);
+      return;
+    }
     lastBoardKey = key;
 
     var byPin = {};
@@ -725,91 +817,88 @@
     var leftPads = ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6'];
     var rightPads = ['5V', 'GND', '3V3', 'D10', 'D9', 'D8', 'D7'];
 
-    function padSvg(name, x, y, side) {
-      var p = byPin[name];
-      var isPwr = (name === '5V' || name === 'GND' || name === '3V3');
+    function padHtml(name, idx, side) {
+      var top = 28 + idx * 23;
       var sel = state.selectedPin === name;
-      var active = !!p;
-      var dotColor = isPwr ? (name === '5V' ? '#FCA5A5' : name === '3V3' ? '#E2C08D' : '#64748B')
-        : (active ? (p.dir.indexOf('PWM') >= 0 || p.dir.indexOf('PIO') >= 0 ? '#93C5FD' : '#86EFAC') : '#334155');
-      var lblX = side === 'L' ? x - 14 : x + 36;
-      var anchor = side === 'L' ? 'end' : 'start';
-      var role = p ? (p.dir.indexOf('PWM') >= 0 ? p.value : p.dir.indexOf('PIO') >= 0 ? 'PIO' : p.value) : '';
-      return '<g class="xiao-pad' + (sel ? ' selected' : '') + '" data-pad="' + name + '">'
-        + '<rect class="pad-metal" x="' + x + '" y="' + y + '" width="22" height="14" rx="3" fill="' + (sel ? '#314661' : '#1A202B') + '" stroke="' + (active ? '#93C5FD' : '#B89B5E') + '" stroke-width="' + (active ? '1.35' : '0.9') + '"/>'
-        + '<circle cx="' + (x + 11) + '" cy="' + (y + 7) + '" r="3.4" fill="' + dotColor + '"/>'
-        + '<text x="' + lblX + '" y="' + (y + 10.5) + '" text-anchor="' + anchor + '" fill="' + (active || sel ? '#E6ECF4' : '#94A3B8') + '" font-family="JetBrains Mono,monospace" font-size="9.5" font-weight="' + (active ? '700' : '500') + '">' + name + (role ? ' · ' + esc(role) : '') + '</text>'
-        + '</g>';
+      var p = byPin[name];
+      var pc = state.pinCtrl[name];
+      var i2sRole = owned[name];
+      var cls = 'pad3d ' + side + (sel ? ' selected' : '');
+      var style = 'top:' + top + 'px;';
+      var pill = '';
+      if (name === '5V') cls += ' pwr-5v';
+      else if (name === '3V3') cls += ' pwr-3v';
+      else if (name === 'GND') cls += ' pwr-gnd';
+      else if (i2sRole) {
+        cls += ' m-i2s';
+        pill = '<span class="pad-pill i2s">' + esc(i2sRole) + '</span>';
+      } else if (pc && pc.mode === 'in') {
+        cls += ' m-in' + (pc.inVal ? '' : ' is-lo');
+        pill = '<span class="pad-pill in">' + (pc.inMv >= 0 ? (pc.inMv / 1000).toFixed(1) + 'V' : (pc.inVal ? 'HI' : 'LO')) + '</span>';
+      } else if (pc && pc.mode === 'out') {
+        cls += ' m-out';
+        style += '--vfrac:' + (pc.mv / 3300).toFixed(2) + ';';
+        pill = '<span class="pad-pill out">' + (pc.mv / 1000).toFixed(1) + 'V</span>';
+      } else if (p && (p.pwm > 0 || p.level)) {
+        pill = '<span class="pad-pill">' + esc(p.pwm > 0 ? Math.round(p.pwm) + '%' : 'HI') + '</span>';
+      }
+      var tagInner = side === 'L' ? (pill + '<span>' + name + '</span>') : ('<span>' + name + '</span>' + pill);
+      return '<div class="' + cls + '" style="' + style + '" data-pad="' + name + '" title="' + esc(name) + '"><span class="pad-tag">' + tagInner + '</span></div>';
     }
 
-    if (state.boardView === 'back') {
-      host.style.transform = 'rotateY(0deg)';
-      host.innerHTML = '<svg viewBox="0 0 320 230" xmlns="http://www.w3.org/2000/svg">'
-        + '<rect x="86" y="14" width="148" height="202" rx="14" fill="#10141B" stroke="#354054" stroke-width="1.5"/>'
-        + '<rect x="118" y="4" width="84" height="20" rx="5" fill="#2A313D" stroke="#475569"/>'
-        + '<text x="160" y="48" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="9">SEEED STUDIO</text>'
-        + '<text x="160" y="61" text-anchor="middle" fill="#E6ECF4" font-family="Space Grotesk,sans-serif" font-size="11" font-weight="700">XIAO RP2040 · BACK</text>'
-        + '<g fill="#B89B5E"><circle cx="132" cy="116" r="8"/><circle cx="188" cy="116" r="8"/><circle cx="132" cy="148" r="8"/><circle cx="188" cy="148" r="8"/></g>'
-        + '<g fill="#08090C"><circle cx="132" cy="116" r="3"/><circle cx="188" cy="116" r="3"/><circle cx="132" cy="148" r="3"/><circle cx="188" cy="148" r="3"/></g>'
-        + '<text x="116" y="119" text-anchor="end" fill="#94A3B8" font-family="JetBrains Mono,monospace" font-size="8.5">SWCLK</text>'
-        + '<text x="204" y="119" text-anchor="start" fill="#94A3B8" font-family="JetBrains Mono,monospace" font-size="8.5">SWDIO</text>'
-        + '<text x="116" y="151" text-anchor="end" fill="#94A3B8" font-family="JetBrains Mono,monospace" font-size="8.5">GND</text>'
-        + '<text x="204" y="151" text-anchor="start" fill="#94A3B8" font-family="JetBrains Mono,monospace" font-size="8.5">3V3</text>'
-        + '<rect x="128" y="176" width="22" height="12" rx="3" fill="#B89B5E"/><rect x="170" y="176" width="22" height="12" rx="3" fill="#B89B5E"/>'
-        + '<text x="139" y="201" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="8">RST</text>'
-        + '<text x="181" y="201" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="8">BOOT</text>'
-        + '</svg>';
-    } else {
-      host.style.transform = state.boardView === 'tilt' ? 'rotateX(18deg) rotateY(-14deg) scale(0.96)' : 'none';
-      var pads = '';
-      for (var i = 0; i < 7; i++) {
-        var y = 44 + i * 23;
-        pads += padSvg(leftPads[i], 78, y, 'L');
-        pads += padSvg(rightPads[i], 220, y, 'R');
-      }
-      host.innerHTML = '<svg viewBox="0 0 320 230" xmlns="http://www.w3.org/2000/svg">'
-        + '<defs>'
-        + '<filter id="glowRgb" x="-120%" y="-120%" width="340%" height="340%"><feGaussianBlur stdDeviation="4.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
-        + '<filter id="glowNeo" x="-120%" y="-120%" width="340%" height="340%"><feGaussianBlur stdDeviation="5.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
-        + '<linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#191E28"/><stop offset="100%" stop-color="#0C0F14"/></linearGradient>'
-        + '<linearGradient id="usbc" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#4B5563"/><stop offset="50%" stop-color="#A3ACB8"/><stop offset="100%" stop-color="#374151"/></linearGradient>'
-        + '</defs>'
-        + '<rect x="88" y="18" width="144" height="198" rx="13" fill="url(#pcb)" stroke="#354054" stroke-width="1.5"/>'
-        + '<rect x="120" y="5" width="80" height="30" rx="6" fill="url(#usbc)" stroke="#1F2937" stroke-width="1"/>'
-        + '<rect x="130" y="11" width="60" height="16" rx="3" fill="#0F172A" opacity="0.5"/>'
-        + '<rect x="108" y="42" width="18" height="22" rx="3" fill="#1F2937" stroke="#475569"/><circle cx="117" cy="53" r="4.5" fill="#94A3B8"/>'
-        + '<text x="117" y="73" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="7.5">B</text>'
-        + '<rect x="194" y="42" width="18" height="22" rx="3" fill="#1F2937" stroke="#475569"/><circle cx="203" cy="53" r="4.5" fill="#94A3B8"/>'
-        + '<text x="203" y="73" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="7.5">R</text>'
-        + '<g class="xiao-pad" data-light-click="neo">'
-        + '<rect x="148" y="46" width="24" height="24" rx="4" fill="#1C212B" stroke="' + (neoOn ? neoCol : '#475569') + '" stroke-width="1.2"/>'
-        + '<circle cx="160" cy="58" r="7" fill="' + (neoOn ? neoCol : '#11161F') + '"' + (neoOn ? ' filter="url(#glowNeo)"' : '') + '/>'
-        + '<text x="160" y="80" text-anchor="middle" fill="#94A3B8" font-family="JetBrains Mono,monospace" font-size="7.5">NEOPIX</text>'
-        + '</g>'
-        + '<rect x="132" y="96" width="56" height="56" rx="5" fill="#0A0C10" stroke="#334155" stroke-width="1.2"/>'
-        + '<circle cx="140" cy="104" r="2" fill="#64748B"/>'
-        + '<text x="160" y="122" text-anchor="middle" fill="#E6ECF4" font-family="Space Grotesk,sans-serif" font-size="10" font-weight="700">RP2040</text>'
-        + '<text x="160" y="135" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="7">S6F0M VM</text>'
-        + '<rect x="113" y="162" width="24" height="14" rx="2" fill="#334155" stroke="#64748B" stroke-width="0.7"/>'
-        + '<rect x="148" y="162" width="28" height="22" rx="3" fill="#0F1115" stroke="#334155" stroke-width="0.8"/>'
-        + '<text x="162" y="176" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono,monospace" font-size="6.5">2MB</text>'
-        + '<g class="xiao-pad" data-light-click="rgb">'
-        + '<rect x="145" y="191" width="30" height="13" rx="3" fill="#1C212B" stroke="' + (rgbOn ? rgbCol : '#475569') + '" stroke-width="1.1"/>'
-        + '<circle cx="160" cy="197.5" r="4.5" fill="' + (rgbOn ? rgbCol : '#11161F') + '"' + (rgbOn ? ' filter="url(#glowRgb)"' : '') + '/>'
-        + '<text x="191" y="200.5" fill="#94A3B8" font-family="JetBrains Mono,monospace" font-size="7">RGB</text>'
-        + '</g>'
-        + pads
-        + '</svg>';
+    var pads = '';
+    for (var i = 0; i < 7; i++) {
+      pads += padHtml(leftPads[i], i, 'L') + padHtml(rightPads[i], i, 'R');
     }
+
+    host.innerHTML = '<div class="xiao-scene" id="xiao-scene">'
+      + '<div class="xiao-pcb">'
+      + '<div class="xiao-edge left"></div><div class="xiao-edge right"></div>'
+      + '<div class="xiao-edge top"></div><div class="xiao-edge bottom"></div>'
+      // Front face
+      + '<div class="xiao-face xiao-front">'
+      + '<div class="xiao-traces"></div>'
+      + '<div class="xiao-usbc"><div class="usbc-top"><div class="usbc-slot"></div></div><div class="usbc-front"></div></div>'
+      + '<div class="xiao-btn boot"><span>BOOT</span></div>'
+      + '<div class="xiao-btn rst"><span>RST</span></div>'
+      + '<div class="xiao-neo" data-light-click="neo" title="Click to control Onboard NeoPixel">'
+      + '<div class="xiao-neo-dome" style="background-color:' + (neoOn ? neoCol : '#161B24') + ';' + (neoOn ? 'box-shadow:0 0 18px ' + neoCol + ',0 0 6px ' + neoCol : '') + '"></div>'
+      + '<span class="xiao-neo-lbl">NEO</span></div>'
+      + '<div class="xiao-mcu"><b>RP2040</b><small>S6F0M · 125MHz</small></div>'
+      + '<div class="xiao-xtal" title="12 MHz Crystal"></div>'
+      + '<div class="xiao-flash" title="2 MB QSPI Flash">2MB</div>'
+      + '<div class="xiao-rgb" data-light-click="rgb" title="Click to control Onboard RGB LED">'
+      + '<div class="xiao-rgb-lens" style="background-color:' + (rgbOn ? rgbCol : '#11161F') + ';' + (rgbOn ? 'box-shadow:0 0 14px ' + rgbCol + ',0 0 5px ' + rgbCol : '') + '"></div>'
+      + '<span class="xiao-rgb-lbl">RGB</span></div>'
+      + pads
+      + '</div>'
+      // Back face
+      + '<div class="xiao-face xiao-back">'
+      + '<div style="text-align:center"><div style="font-family:var(--mono);font-size:8px;color:#64748B;letter-spacing:.1em">SEEED STUDIO</div>'
+      + '<div style="font-family:var(--display);font-size:11px;font-weight:700;color:#E6ECF4;margin-top:2px">XIAO RP2040</div></div>'
+      + '<div class="swd-grid">'
+      + '<div class="swd-pad"><span>SWCLK</span></div><div class="swd-pad"><span>SWDIO</span></div>'
+      + '<div class="swd-pad"><span>GND</span></div><div class="swd-pad"><span>3V3</span></div>'
+      + '</div>'
+      + '<div class="bat-row"><div class="bat-pad">BAT+</div><div class="bat-pad">BAT−</div></div>'
+      + '</div>'
+      + '</div></div>';
+
+    applyBoardTransform(false);
 
     $$('[data-pad]', host).forEach(function (g) {
-      g.addEventListener('click', function () {
+      g.addEventListener('click', function (ev) {
+        ev.stopPropagation();
         var name = g.getAttribute('data-pad');
-        if (PINS_META[name]) selectPin(name);
+        if (PINS_META[name]) {
+          selectPin(name);
+          activateTab('xmao');
+        }
       });
     });
     $$('[data-light-click]', host).forEach(function (g) {
-      g.addEventListener('click', function () {
+      g.addEventListener('click', function (ev) {
+        ev.stopPropagation();
         selectLightTarget(g.getAttribute('data-light-click'));
         activateTab('lights');
         if (window.innerWidth <= 900) setMobileView('lights');
@@ -1000,25 +1089,317 @@
     } catch (e) {}
   }
 
-  // ------------------------------------------------------------------ Inspector Renderers
-  var PIN_ORDER = ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10'];
+  // ------------------------------------------------------------------ Inspector Renderers: Pins I/O Deck & I2S Studio
+  function sparkSvg(vals, color) {
+    var pts = vals && vals.length ? vals : [0, 0];
+    var w = 240, h = 30;
+    var poly = pts.map(function (v, idx) {
+      var x = pts.length === 1 ? w : (idx / (pts.length - 1)) * w;
+      var y = h - 3 - clamp(v, 0, 1) * (h - 6);
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    }).join(' ');
+    return '<svg class="spark-svg" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none">'
+      + '<polyline fill="none" stroke="' + color + '" stroke-width="1.8" stroke-linejoin="round" points="' + poly + '"/></svg>';
+  }
+
+  async function setPinMode(pin, mode, mvOpt) {
+    if (PIN_ORDER.indexOf(pin) < 0) return;
+    var owned = i2sOwnedPins();
+    if (owned[pin]) {
+      toast(pin + ' is locked by I2S (' + owned[pin] + ') — stop I2S first', 'warn', 2600);
+      return;
+    }
+    var pc = getPinState(pin);
+    if (mode === 'in' && pc.mode === 'out') {
+      toast('Release Output voltage on ' + pin + ' (set Off) before switching to Input', 'err', 2600);
+      return;
+    }
+    if (mode === 'out' && pc.mode === 'in') {
+      toast('Release Input on ' + pin + ' (set Off) before sending voltage', 'err', 2600);
+      return;
+    }
+    if (!allowPinRate(pin)) return;
+    var mv = mode === 'out' ? clamp(Math.round(mvOpt != null ? mvOpt : pc.mv), 0, 3300) : 0;
+
+    if (hasHost && state.boards.xiao && state.boards.xiao.some(function (d) { return d.kind === 'cdc'; })) {
+      var r = await hostCall('pin_cmd', { action: mode, pin: pin, mv: mv }).catch(function (e) { return { ok: false, error: e.message }; });
+      if (!r || !r.ok) {
+        if (r && r.rate_limited) flagRateLimit(r.error || 'Rate limited');
+        else if (r && r.error && !r.offline) {
+          logLine('[pin] ' + r.error, 'err');
+          toast(r.error, 'err', 2600);
+        }
+        return;
+      }
+      pc.mode = mode;
+      if (mode === 'out') { pc.mv = mv; pushPinHist(pin, mv / 3300); }
+      else if (mode === 'in' && r.data) {
+        pc.inVal = r.data.val ? 1 : 0;
+        pc.inMv = typeof r.data.mv === 'number' ? r.data.mv : -1;
+        pushPinHist(pin, pc.inMv >= 0 ? pc.inMv / 3300 : pc.inVal);
+      }
+      if (r.reply) logLine(r.reply, 'sys');
+    } else {
+      // Offline simulator preview — enforces the exact same mutual exclusion & rate limit!
+      pc.mode = mode;
+      if (mode === 'out') {
+        pc.mv = mv;
+        pushPinHist(pin, mv / 3300);
+      } else if (mode === 'in') {
+        var isAdc = (pin === 'D0' || pin === 'D1' || pin === 'D2' || pin === 'D3');
+        if (isAdc) {
+          var raw = state.sim.adc[pin] || 0;
+          pc.inMv = Math.round(raw * 3300 / 4095);
+          pc.inVal = pc.inMv >= 1650 ? 1 : 0;
+          pushPinHist(pin, pc.inMv / 3300);
+        } else {
+          pc.inMv = -1;
+          pc.inVal = state.sim.inputs[pin] ? 1 : 0;
+          pushPinHist(pin, pc.inVal);
+        }
+      }
+      logLine('[sim-pin] ' + pin + ' → ' + (mode === 'out' ? (mv / 1000).toFixed(2) + 'V OUT' : mode === 'in' ? 'INPUT' : 'OFF (Hi-Z)'), 'hw');
+    }
+    renderPins();
+    renderBoard();
+  }
+
+  async function releaseAllPins() {
+    if (!allowPinRate('ALL')) return;
+    if (hasHost && state.boards.xiao && state.boards.xiao.some(function (d) { return d.kind === 'cdc'; })) {
+      await hostCall('pin_cmd', { action: 'off', pin: 'ALL' }).catch(function () {});
+    }
+    var owned = i2sOwnedPins();
+    PIN_ORDER.forEach(function (n) {
+      if (!owned[n] && state.pinCtrl[n]) state.pinCtrl[n].mode = 'off';
+    });
+    toast('Released all non-I2S pins to Hi-Z', 'ok', 1800);
+    renderPins();
+    renderBoard();
+  }
+
   function renderPins() {
     var host = $('#tab-xmao');
     if (!host) return;
+    var sel = PIN_ORDER.indexOf(state.selectedPin) >= 0 ? state.selectedPin : 'D0';
+    var pc = getPinState(sel);
+    var meta = PINS_META[sel] || { gpio: '', caps: '' };
+    var owned = i2sOwnedPins();
+    var i2sRole = owned[sel];
+    var isAdc = (sel === 'D0' || sel === 'D1' || sel === 'D2' || sel === 'D3');
+    var pwmWarn = (sel === 'D6' || sel === 'D7') ? '<div class="pin-warn">Note: ' + sel + ' shares PWM slice 0 with onboard ' + (sel === 'D6' ? 'LEDG' : 'LEDR') + '.</div>' : '';
+    var lockMsg = i2sRole
+      ? '<div class="pin-lock-note">Locked by I2S (' + esc(i2sRole) + '). Stop I2S to change Input/Output.</div>'
+      : pc.mode === 'out'
+        ? '<div class="pin-lock-note">Output active (' + (pc.mv / 1000).toFixed(2) + ' V). Input reading is locked — click Off first.</div>'
+        : pc.mode === 'in'
+          ? '<div class="pin-lock-note" style="border-color:#248063;background:rgba(16,66,52,0.28);color:#6EE7B7;">Input active — Voltage output is locked. Click Off to send voltage.</div>'
+          : '';
+    var duty = Math.round(pc.mv * 100 / 3300);
+    var bodyHtml = '';
+    if (pc.mode === 'in') {
+      var vStr = pc.inMv >= 0 ? (pc.inMv / 1000).toFixed(2) + ' V (' + pc.inMv + ' mV)' : 'Digital only';
+      bodyHtml = '<div class="io-readout">'
+        + '<div class="io-box"><div class="io-k">Digital Logic</div><div class="io-v ' + (pc.inVal ? 'hi' : 'lo') + '">' + (pc.inVal ? 'HIGH (1)' : 'LOW (0)') + '</div></div>'
+        + '<div class="io-box"><div class="io-k">' + (isAdc ? 'Analog Power In' : 'ADC Pin?') + '</div><div class="io-v mv">' + vStr + '</div></div>'
+        + '</div>' + sparkSvg(state.pinHist[sel], '#34D399');
+    } else if (pc.mode === 'out') {
+      var outMode = (pc.mv === 0 || pc.mv >= 3300) ? 'Digital drive' : ('PWM avg ~' + duty + '% @ 1 kHz');
+      bodyHtml = '<div class="light-row" style="margin-top:9px;">'
+        + '<span class="light-label">Volts</span>'
+        + '<input id="pin-mv-slider" class="range" type="range" min="0" max="3300" step="50" value="' + pc.mv + '">'
+        + '<span class="light-val" id="pin-mv-val" style="width:58px;color:#FCD34D">' + (pc.mv / 1000).toFixed(2) + ' V</span></div>'
+        + '<div class="v-presets">'
+        + [0, 500, 1000, 1650, 2500, 3300].map(function (v) {
+          return '<button type="button" class="v-pill" data-mv="' + v + '">' + (v / 1000).toFixed(v === 1650 ? 2 : 1) + 'V</button>';
+        }).join('') + '</div>'
+        + '<div class="io-readout">'
+        + '<div class="io-box"><div class="io-k">Output Target</div><div class="io-v mv">' + pc.mv + ' mV</div></div>'
+        + '<div class="io-box"><div class="io-k">Drive Method</div><div class="io-v" style="font-size:11px;margin-top:5px">' + outMode + '</div></div>'
+        + '</div>';
+    } else {
+      bodyHtml = '<div style="margin-top:8px;font-family:var(--mono);font-size:10px;color:var(--mute);">Select <b>Input</b> to read incoming data/voltage, or <b>Output</b> to send 0.00–3.30 V. Input and Output cannot be active together.</div>';
+    }
+
     var by = {};
     state.pins.forEach(function (p) { by[p.name] = p; });
-    var names = PIN_ORDER.slice();
-    ['LEDR', 'LEDG', 'LEDB', 'NEOPIX', 'NEOPWR'].forEach(function (n) { if (by[n]) names.push(n); });
-    var rows = names.map(function (name) {
+    var rows = PIN_ORDER.map(function (name) {
       var p = by[name];
-      var gpio = (PINS_META[name] && PINS_META[name].gpio) || (p && p.gpio) || '';
-      var dir = p ? p.dir : 'HI-Z';
-      var val = p ? p.value : '—';
-      var pwm = (p && p.pwm > 0) ? '<span class="pwm-bar"><i style="width:' + clamp(p.pwm, 0, 100) + '%"></i></span>' : '';
-      var on = p && (p.level || p.pwm > 0 || p.dir.indexOf('PIO') >= 0);
-      return '<tr class="' + (on ? 'is-on' : '') + '"><td>' + esc(name) + '</td><td>' + esc(gpio) + '</td><td>' + esc(dir) + '</td><td>' + esc(val) + pwm + '</td></tr>';
+      var c = state.pinCtrl[name];
+      var ir = owned[name];
+      var gpio = (PINS_META[name] && PINS_META[name].gpio) || '';
+      var dir = ir ? ('I2S · ' + ir) : (c && c.mode === 'in') ? 'IN (LIVE)' : (c && c.mode === 'out') ? 'OUT (LIVE)' : (p ? p.dir : 'HI-Z');
+      var val = ir ? 'LOCK' : (c && c.mode === 'in') ? (c.inMv >= 0 ? (c.inMv / 1000).toFixed(2) + 'V' : (c.inVal ? 'HIGH' : 'LOW'))
+        : (c && c.mode === 'out') ? ((c.mv / 1000).toFixed(2) + 'V')
+        : (p ? p.value : '—');
+      var on = !!ir || (c && c.mode !== 'off') || (p && (p.level || p.pwm > 0 || p.dir.indexOf('PIO') >= 0));
+      return '<tr class="pin-row-btn' + (on ? ' is-on' : '') + (name === sel ? ' is-sel' : '') + '" data-pick-pin="' + name + '"><td>' + esc(name) + '</td><td>' + esc(gpio) + '</td><td>' + esc(dir) + '</td><td>' + esc(val) + '</td></tr>';
     }).join('');
-    host.innerHTML = '<table class="data-table"><thead><tr><th>PIN</th><th>GPIO</th><th>MODE</th><th>VALUE</th></tr></thead><tbody>' + rows + '</tbody></table>';
+
+    var rlHit = Date.now() < state.rlUntil;
+    host.innerHTML = '<div class="rl-bar' + (rlHit ? ' hit' : '') + '" id="rl-bar"><span>RATE GUARD</span><span>' + esc(rlHit ? state.rlMsg : 'Limit: 100 ms/pin · max 8 cmds/s') + '</span></div>'
+      + '<div class="pin-deck">'
+      + '<div class="pin-deck-head"><span class="pin-deck-title">' + esc(sel) + ' · ' + esc(meta.gpio) + '</span>'
+      + '<button type="button" class="mini-btn" id="btn-pins-alloff" title="Release all pins safely">All Off</button></div>'
+      + pwmWarn
+      + '<div class="mode-seg">'
+      + '<button type="button" class="mode-btn off' + (pc.mode === 'off' ? ' active' : '') + '" data-pm="off"' + (i2sRole ? ' disabled' : '') + '>Off / Hi-Z</button>'
+      + '<button type="button" class="mode-btn in' + (pc.mode === 'in' ? ' active' : '') + '" data-pm="in"' + (i2sRole || pc.mode === 'out' ? ' disabled' : '') + '>Input</button>'
+      + '<button type="button" class="mode-btn out' + (pc.mode === 'out' ? ' active' : '') + '" data-pm="out"' + (i2sRole || pc.mode === 'in' ? ' disabled' : '') + '>Output (V)</button>'
+      + '</div>'
+      + lockMsg
+      + bodyHtml
+      + '</div>'
+      + '<table class="data-table"><thead><tr><th>PIN</th><th>GPIO</th><th>MODE</th><th>VALUE</th></tr></thead><tbody>' + rows + '</tbody></table>';
+
+    $$('[data-pm]', host).forEach(function (b) {
+      b.addEventListener('click', function () { setPinMode(sel, b.getAttribute('data-pm')); });
+    });
+    $('#btn-pins-alloff', host).addEventListener('click', releaseAllPins);
+    var sl = $('#pin-mv-slider', host);
+    if (sl) {
+      sl.addEventListener('input', function () {
+        var v = +this.value;
+        $('#pin-mv-val', host).textContent = (v / 1000).toFixed(2) + ' V';
+      });
+      sl.addEventListener('change', function () {
+        setPinMode(sel, 'out', +this.value);
+      });
+    }
+    $$('[data-mv]', host).forEach(function (b) {
+      b.addEventListener('click', function () { setPinMode(sel, 'out', +b.getAttribute('data-mv')); });
+    });
+    $$('[data-pick-pin]', host).forEach(function (tr) {
+      tr.addEventListener('click', function () { selectPin(tr.getAttribute('data-pick-pin')); });
+    });
+  }
+
+  function i2sWaveSvg(wave, freq, active) {
+    var w = 260, h = 48, pts = [];
+    var cycles = clamp(freq / 220, 1.5, 6);
+    for (var i = 0; i <= 80; i++) {
+      var t = (i / 80) * cycles;
+      var f = t - Math.floor(t);
+      var y = wave === 'square' ? (f < 0.5 ? -1 : 1) : wave === 'saw' ? (2 * f - 1) : Math.sin(t * Math.PI * 2);
+      pts.push(((i / 80) * w).toFixed(1) + ',' + (h / 2 - y * (h * 0.36)).toFixed(1));
+    }
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none"><polyline fill="none" stroke="' + (active ? '#A78BFA' : '#475569') + '" stroke-width="2" points="' + pts.join(' ') + '"/></svg>';
+  }
+
+  async function toggleI2s(start) {
+    var now = Date.now();
+    if (now - state.i2s.lastAt < 150) {
+      flagRateLimit('I2S throttled (150 ms)');
+      toast('I2S rate limit — wait 150 ms', 'warn', 1600);
+      return;
+    }
+    state.i2s.lastAt = now;
+    if (start) {
+      var preset = I2S_PRESETS[state.i2s.preset] || I2S_PRESETS[0];
+      var busy = [preset.bclk, preset.lrclk, preset.dout].filter(function (n) {
+        return state.pinCtrl[n] && state.pinCtrl[n].mode !== 'off';
+      });
+      if (busy.length) {
+        toast('Release ' + busy.join(', ') + ' (set Off) before starting I2S', 'err', 2800);
+        return;
+      }
+    }
+    if (hasHost && state.boards.xiao && state.boards.xiao.some(function (d) { return d.kind === 'cdc'; })) {
+      var payload = start ? {
+        action: 'start', preset: state.i2s.preset, rate: state.i2s.rate,
+        freq: state.i2s.freq, vol: state.i2s.vol, wave: state.i2s.wave
+      } : { action: 'stop' };
+      var r = await hostCall('i2s_cmd', payload).catch(function (e) { return { ok: false, error: e.message }; });
+      if (!r || !r.ok) {
+        toast((r && r.error) || 'I2S command failed', 'err', 2600);
+        if (r && r.error) logLine('[i2s] ' + r.error, 'err');
+        return;
+      }
+      if (r.reply) logLine(r.reply, 'sys');
+    } else {
+      logLine('[sim-i2s] ' + (start ? ('start ' + state.i2s.wave + ' ' + state.i2s.freq + 'Hz @ ' + state.i2s.rate + 'Hz') : 'stop'), 'hw');
+    }
+    state.i2s.active = !!start;
+    toast(start ? ('PIO1 I2S active · ' + state.i2s.freq + ' Hz ' + state.i2s.wave) : 'I2S stopped · pins released', start ? 'ok' : '', 2200);
+    renderI2s();
+    renderPins();
+    renderBoard();
+  }
+
+  function renderI2s() {
+    var host = $('#tab-i2s');
+    if (!host) return;
+    var p = I2S_PRESETS[state.i2s.preset] || I2S_PRESETS[0];
+    host.innerHTML = '<div class="i2s-box">'
+      + '<div class="row" style="justify-content:space-between">'
+      + '<span class="i2s-status' + (state.i2s.active ? ' on' : '') + '"><i></i><span>' + (state.i2s.active ? 'PIO1 I2S TX ACTIVE' : 'PIO1 I2S IDLE') + '</span></span>'
+      + '<button type="button" class="btn ' + (state.i2s.active ? 'danger' : 'primary') + '" id="i2s-toggle" style="height:28px">' + (state.i2s.active ? 'Stop I2S' : 'Start Tone') + '</button>'
+      + '</div>'
+      + '<div class="i2s-wave-box">' + i2sWaveSvg(state.i2s.wave, state.i2s.freq, state.i2s.active) + '</div>'
+      + '<div class="light-row"><span class="light-label">Pins</span><select id="i2s-preset" class="s6-select" style="flex:1"' + (state.i2s.active ? ' disabled' : '') + '>'
+      + I2S_PRESETS.map(function (it) { return '<option value="' + it.id + '"' + (it.id === state.i2s.preset ? ' selected' : '') + '>' + esc(it.label) + ' (' + esc(it.gpios) + ')</option>'; }).join('')
+      + '</select></div>'
+      + '<div class="light-row"><span class="light-label">Wave</span><select id="i2s-wave" class="s6-select" style="flex:1">'
+      + '<option value="sine"' + (state.i2s.wave === 'sine' ? ' selected' : '') + '>Sine (clean tone)</option>'
+      + '<option value="square"' + (state.i2s.wave === 'square' ? ' selected' : '') + '>Square (beeper)</option>'
+      + '<option value="saw"' + (state.i2s.wave === 'saw' ? ' selected' : '') + '>Sawtooth (synth)</option>'
+      + '</select><select id="i2s-rate" class="s6-select">'
+      + [16000, 22050, 44100, 48000].map(function (rt) { return '<option value="' + rt + '"' + (rt === state.i2s.rate ? ' selected' : '') + '>' + (rt / 1000) + ' kHz</option>'; }).join('')
+      + '</select></div>'
+      + '<div class="light-row"><span class="light-label">Freq</span><input id="i2s-freq" class="range" type="range" min="110" max="2000" step="10" value="' + state.i2s.freq + '"><span id="i2s-freq-v" class="light-val" style="width:52px">' + state.i2s.freq + ' Hz</span></div>'
+      + '<div class="light-row"><span class="light-label">Vol</span><input id="i2s-vol" class="range" type="range" min="0" max="100" value="' + state.i2s.vol + '"><span id="i2s-vol-v" class="light-val" style="width:52px">' + state.i2s.vol + '%</span></div>'
+      + '<div class="i2s-wiring"><b>MAX98357A / PCM5102A Wiring (3.3 V logic):</b><br>'
+      + 'BCLK → <b>' + esc(p.bclk) + '</b> · LRCLK (LRC/WS) → <b>' + esc(p.lrclk) + '</b> · DIN → <b>' + esc(p.dout) + '</b> · GND → GND<br>'
+      + 'Uses <b>PIO1 SM0</b> (zero conflict with NeoPixel on PIO0). Rate limit: 150 ms.</div>'
+      + '</div>';
+
+    $('#i2s-toggle', host).addEventListener('click', function () { toggleI2s(!state.i2s.active); });
+    $('#i2s-preset', host).addEventListener('change', function () { state.i2s.preset = +this.value; renderI2s(); });
+    $('#i2s-wave', host).addEventListener('change', function () { state.i2s.wave = this.value; renderI2s(); });
+    $('#i2s-rate', host).addEventListener('change', function () { state.i2s.rate = +this.value; });
+    $('#i2s-freq', host).addEventListener('input', function () { state.i2s.freq = +this.value; $('#i2s-freq-v', host).textContent = state.i2s.freq + ' Hz'; });
+    $('#i2s-vol', host).addEventListener('input', function () { state.i2s.vol = +this.value; $('#i2s-vol-v', host).textContent = state.i2s.vol + '%'; });
+  }
+
+  async function pollLivePins() {
+    var activeInputs = PIN_ORDER.filter(function (n) { return state.pinCtrl[n] && state.pinCtrl[n].mode === 'in'; });
+    if (!activeInputs.length || state.flashing) return;
+    if (isAndroid && !state.serialOn) return;
+    if (hasHost && state.boards.xiao && state.boards.xiao.some(function (d) { return d.kind === 'cdc'; })) {
+      try {
+        var r = await hostCall('pin_cmd', { action: 'poll' });
+        if (r && r.ok && r.pins) {
+          var changed = false;
+          Object.keys(r.pins).forEach(function (n) {
+            var info = r.pins[n];
+            var pc = getPinState(n);
+            if (info.mode === 'in' && pc.mode === 'in') {
+              pc.inVal = info.val ? 1 : 0;
+              pc.inMv = typeof info.mv === 'number' ? info.mv : -1;
+              pushPinHist(n, pc.inMv >= 0 ? pc.inMv / 3300 : pc.inVal);
+              changed = true;
+            }
+          });
+          if (changed) { renderPins(); renderBoard(); }
+        }
+      } catch (e) {}
+    } else {
+      activeInputs.forEach(function (n) {
+        var pc = getPinState(n);
+        var isAdc = (n === 'D0' || n === 'D1' || n === 'D2' || n === 'D3');
+        if (isAdc) {
+          pc.inMv = Math.round((state.sim.adc[n] || 0) * 3300 / 4095);
+          pc.inVal = pc.inMv >= 1650 ? 1 : 0;
+          pushPinHist(n, pc.inMv / 3300);
+        } else {
+          pc.inMv = -1;
+          pc.inVal = state.sim.inputs[n] ? 1 : 0;
+          pushPinHist(n, pc.inVal);
+        }
+      });
+      renderPins();
+      renderBoard();
+    }
   }
   function renderMemory() {
     var host = $('#tab-memory');
@@ -1728,7 +2109,7 @@
       ['F1', 'Shortcuts'],
       ['Esc', 'Close dialog / menu']
     ];
-    openModal({ title: 'Keyboard Shortcuts', sub: 's6f0m workbench v0.2.1', body: rows.map(function (r) { return '<div class="m-kv"><span class="k">' + esc(r[1]) + '</span><span class="v"><kbd>' + esc(r[0]) + '</kbd></span></div>'; }).join('') });
+    openModal({ title: 'Keyboard Shortcuts', sub: 's6f0m workbench v0.2.2', body: rows.map(function (r) { return '<div class="m-kv"><span class="k">' + esc(r[1]) + '</span><span class="v"><kbd>' + esc(r[0]) + '</kbd></span></div>'; }).join('') });
   }
   function showDocsModal() {
     var tabs = {
@@ -1738,16 +2119,20 @@
         + '<div class="m-kv"><span class="k">D6 / D7</span><span class="v">GPIO0 / GPIO1 · UART0 TX/RX (115200 8N1)</span></div>'
         + '<div class="m-kv"><span class="k">D8 / D9 / D10</span><span class="v">GPIO2 SCK · GPIO4 MISO · GPIO3 MOSI</span></div>'
         + '<div class="m-kv"><span class="k">Onboard RGB LED</span><span class="v">LEDR 17 · LEDG 16 · LEDB 25 (active-LOW PWM)</span></div>'
-        + '<div class="m-kv"><span class="k">Onboard NeoPixel</span><span class="v">NEOPIX GPIO12 (PIO0 800 kHz) · NEOPWR GPIO11</span></div>',
+        + '<div class="m-kv"><span class="k">Onboard NeoPixel</span><span class="v">NEOPIX GPIO12 (PIO0 800 kHz) · NEOPWR GPIO11</span></div>'
+        + '<div class="m-kv"><span class="k">I2S Presets (PIO1)</span><span class="v">D0/D1/D2 · D8/D10/D9 · D4/D5/D10 (BCLK/LRCLK/DOUT)</span></div>',
       Guide: '<p>S6F0M compiles to <code>S6F1</code> bytecode and runs on a direct-register Rust RP2040 VM — completely offline and self-contained.</p>'
         + '<pre class="m-pre">Setup {\n  println("Hello XIAO!")\n  neo(0, 200, 255)   # 1-line onboard NeoPixel\n  rgb(80, 0, 100)    # 1-line onboard RGB PWM\n}\n\nForever {\n  blinkled(2, 150, 150)\n  sleep(800)\n}</pre>'
-        + '<p style="margin-top:9px;">Error gating automatically disables <strong>Flash &amp; Run</strong> whenever a compile or runtime error exists. Fix the highlighted line to unlock flashing.</p>',
+        + '<p style="margin-top:9px;">Error gating disables <strong>Flash &amp; Run</strong> whenever an error exists. Live <strong>Pins</strong> enforces mutual exclusion (cannot read Input while outputting voltage) and rate limits (100 ms/pin, max 8 cmds/sec).</p>',
       Protocol: '<div class="m-kv"><span class="k">USB CDC Console</span><span class="v">VID 2e8a · PID 000a · 115200 8N1</span></div>'
         + '<div class="m-kv"><span class="k">BOOTSEL Touch</span><span class="v">Open serial at 1200 baud</span></div>'
         + '<div class="m-kv"><span class="k">Live LED Control</span><span class="v">@s6 light rgb|neo R G B · @s6 run · @s6 info</span></div>'
+        + '<div class="m-kv"><span class="k">Live Pin I/O</span><span class="v">@s6 pin in|out|off D0..D10 [mV] · off all · poll</span></div>'
+        + '<div class="m-kv"><span class="k">PIO1 I2S Audio</span><span class="v">@s6 i2s start &lt;p&gt; &lt;rate&gt; &lt;hz&gt; &lt;vol&gt; &lt;wave&gt; · stop</span></div>'
+        + '<div class="m-kv"><span class="k">Rate Limits</span><span class="v">Pins: 100 ms / 8 per s · I2S: 150 ms · Poll: 180 ms</span></div>'
         + '<div class="m-kv"><span class="k">Runtime Limits</span><span class="v">200 fn budget · 48 globals · 12×32 lists · 768 B static strings</span></div>'
         + '<div class="m-kv"><span class="k">Flash Layout</span><span class="v">RP2040 runtime 0x0..0x1FFFF · bytecode at 0x20000</span></div>',
-      About: '<div class="m-kv"><span class="k">Workbench</span><span class="v">v0.2.1 (Titanium &amp; Obsidian)</span></div>'
+      About: '<div class="m-kv"><span class="k">Workbench</span><span class="v">v0.2.2 (3D XIAO · Pin I/O · PIO1 I2S)</span></div>'
         + '<div class="m-kv"><span class="k">Embedded Examples</span><span class="v">' + state.examples.length + ' integrated offline</span></div>'
         + '<div class="m-kv"><span class="k">Embedded Fogs</span><span class="v">' + state.fogs.length + ' integrated offline</span></div>'
         + '<div class="m-kv"><span class="k">External Network</span><span class="v">None — 100% self-contained</span></div>'
@@ -2009,14 +2394,40 @@
     $('#find-prev').addEventListener('click', function () { stepFind(-1); });
     $('#find-close').addEventListener('click', function () { $('#find-bar').hidden = true; codeEl.focus(); });
 
-    // Board view toggle
+    // Board view toggle + interactive 3D drag-to-orbit
     $$('[data-bview]').forEach(function (b) {
       b.addEventListener('click', function () {
         state.boardView = b.getAttribute('data-bview');
+        if (state.boardView === 'front') { state.boardRx = 0; state.boardRy = 0; }
+        else if (state.boardView === 'back') { state.boardRx = 0; state.boardRy = 180; }
+        else { state.boardRx = 20; state.boardRy = -26; }
         $$('[data-bview]').forEach(function (x) { x.classList.toggle('active', x === b); });
-        renderBoard();
+        applyBoardTransform(true);
       });
     });
+    var stage = $('#board-stage');
+    if (stage) {
+      var dragging = false, sx = 0, sy = 0, srx = 0, sry = 0;
+      stage.addEventListener('pointerdown', function (e) {
+        if (e.target.closest('.pad3d') || e.target.closest('.xiao-neo') || e.target.closest('.xiao-rgb')) return;
+        dragging = true; sx = e.clientX; sy = e.clientY; srx = state.boardRx; sry = state.boardRy;
+        try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+      stage.addEventListener('pointermove', function (e) {
+        if (!dragging) return;
+        state.boardRy = sry + (e.clientX - sx) * 0.55;
+        state.boardRx = clamp(srx - (e.clientY - sy) * 0.45, -75, 75);
+        applyBoardTransform(false);
+      });
+      var endDrag = function () { dragging = false; };
+      stage.addEventListener('pointerup', endDrag);
+      stage.addEventListener('pointercancel', endDrag);
+      stage.addEventListener('dblclick', function () {
+        state.boardView = 'tilt'; state.boardRx = 20; state.boardRy = -26;
+        $$('[data-bview]').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-bview') === 'tilt'); });
+        applyBoardTransform(true);
+      });
+    }
 
     // Tabs
     $$('.tab').forEach(function (t) { t.addEventListener('click', function () { activateTab(t.getAttribute('data-tab')); }); });
@@ -2045,6 +2456,7 @@
     renderBoard();
     renderLights();
     renderPins();
+    renderI2s();
     renderMemory();
     renderStats();
     renderSim();
@@ -2052,13 +2464,14 @@
     syncFlashGuard();
 
     if (BOOT.tab) activateTab(BOOT.tab);
-    logLine('S6F0M Workbench v0.2.1 · ' + (isDesktop ? 'Desktop Rust Host' : isAndroid ? 'Android Rust JNI' : 'Standalone Preview'), 'sys');
-    logLine('All examples, Fogs, docs & pinout integrated offline. Try Snippets or easy calls: neo(r,g,b), rgb(r,g,b), blinkled().', 'hw');
+    logLine('S6F0M Workbench v0.2.2 · ' + (isDesktop ? 'Desktop Rust Host' : isAndroid ? 'Android Rust JNI' : 'Standalone Preview'), 'sys');
+    logLine('3D XIAO + Rate-limited Pin I/O (mutual exclusion) + PIO1 I2S ready. All assets embedded offline.', 'hw');
 
     await loadCatalog();
     refreshBoards(false);
     if (hasHost) runSim(false);
     setInterval(function () { if (hasHost && !activeModal && !state.serialOn && !state.flashing) refreshBoards(false); }, 5000);
+    setInterval(pollLivePins, 450);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

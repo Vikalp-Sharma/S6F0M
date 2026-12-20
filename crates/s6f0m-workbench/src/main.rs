@@ -4,7 +4,7 @@
 //! WebView. All file, build, converter, board, serial and wipe work runs in
 //! this Rust host. The page talks to it with a small JSON IPC bridge.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use s6f0m::{build_firmware, compile_source, converter, Compiled, MockBoard, RUNTIME_RP2040};
@@ -60,6 +60,10 @@ struct HostState {
     serial: Option<Box<dyn serialport::SerialPort>>,
     serial_buf: Vec<u8>,
     serial_last_cr: bool,
+    serial_extra: Vec<String>,
+    last_pin_cmd: HashMap<String, Instant>,
+    pin_cmd_times: VecDeque<Instant>,
+    last_i2s_cmd: Option<Instant>,
 }
 
 // ---------------------------------------------------------------------------
@@ -901,7 +905,7 @@ fn cmd_serial_poll(st: &mut HostState) -> Value {
             ) => {}
         Err(_) => closed = true,
     }
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = std::mem::take(&mut st.serial_extra);
     let mut drained = 0usize;
     let mut i = 0usize;
     while i < st.serial_buf.len() {
@@ -937,6 +941,7 @@ fn cmd_serial_poll(st: &mut HostState) -> Value {
         st.serial = None;
         st.serial_buf.clear();
         st.serial_last_cr = false;
+        st.serial_extra.clear();
     }
     json!({ "connected": !closed, "lines": lines })
 }
@@ -1357,6 +1362,263 @@ fn cmd_light_info(st: &mut HostState) -> Value {
     }
 }
 
+fn is_valid_d_pin(pin: &str) -> bool {
+    matches!(pin, "D0" | "D1" | "D2" | "D3" | "D4" | "D5" | "D6" | "D7" | "D8" | "D9" | "D10")
+}
+
+fn check_pin_rate_limit(st: &mut HostState, key: &str) -> Result<(), String> {
+    let now = Instant::now();
+    if let Some(prev) = st.last_pin_cmd.get(key) {
+        let elapsed = now.duration_since(*prev);
+        if elapsed < Duration::from_millis(100) {
+            let wait = 100 - elapsed.as_millis();
+            return Err(format!("Rate limit on {key}: wait {wait} ms"));
+        }
+    }
+    while let Some(front) = st.pin_cmd_times.front() {
+        if now.duration_since(*front) >= Duration::from_secs(1) {
+            st.pin_cmd_times.pop_front();
+        } else {
+            break;
+        }
+    }
+    if st.pin_cmd_times.len() >= 8 {
+        return Err("Rate limit: max 8 pin commands/sec".to_string());
+    }
+    st.last_pin_cmd.insert(key.to_string(), now);
+    st.pin_cmd_times.push_back(now);
+    Ok(())
+}
+
+fn drain_lines_into(buf: &mut Vec<u8>, last_cr: &mut bool, out: &mut Vec<String>) {
+    let mut drained = 0usize;
+    let mut i = 0usize;
+    while i < buf.len() {
+        let b = buf[i];
+        if *last_cr && b == b'\n' {
+            *last_cr = false;
+            drained = i + 1;
+            i += 1;
+            continue;
+        }
+        *last_cr = false;
+        if b == b'\r' || b == b'\n' {
+            let slice = &buf[drained..i];
+            if !slice.is_empty() {
+                out.push(String::from_utf8_lossy(slice).to_string());
+            }
+            if b == b'\r' {
+                *last_cr = true;
+            }
+            drained = i + 1;
+        }
+        i += 1;
+    }
+    if drained > 0 {
+        buf.drain(..drained);
+    }
+    if buf.len() > 4096 {
+        out.push(String::from_utf8_lossy(buf).to_string());
+        buf.clear();
+        *last_cr = false;
+    }
+}
+
+fn cdc_transact(st: &mut HostState, line: &str, expect_prefix: &str, timeout_ms: u64) -> Result<(String, String), String> {
+    let started = Instant::now();
+    if st.serial.is_some() {
+        let path = st.serial.as_ref().and_then(|p| p.name()).unwrap_or_else(|| "serial".to_string());
+        let port = st.serial.as_mut().unwrap();
+        port.write_all(line.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
+        let _ = port.flush();
+        let mut buf = [0u8; 512];
+        while started.elapsed().as_millis() < timeout_ms as u128 {
+            match port.read(&mut buf) {
+                Ok(n) if n > 0 => st.serial_buf.extend_from_slice(&buf[..n]),
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+                Err(e) => return Err(format!("read failed: {e}")),
+            }
+            let mut lines = Vec::new();
+            drain_lines_into(&mut st.serial_buf, &mut st.serial_last_cr, &mut lines);
+            let mut matched: Option<String> = None;
+            for l in lines {
+                if matched.is_none() && (l.starts_with(expect_prefix) || l.starts_with("[s6f0m] err:")) {
+                    matched = Some(l);
+                } else {
+                    st.serial_extra.push(l);
+                }
+            }
+            if let Some(m) = matched {
+                return Ok((path, m));
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        return Err("timeout waiting for XIAO reply".to_string());
+    }
+    let path = xiao_cdc_path().ok_or_else(|| "No XIAO CDC serial port found".to_string())?;
+    let mut port = serialport::new(&path, 115_200)
+        .timeout(Duration::from_millis(20))
+        .open()
+        .map_err(|e| format!("cannot open {path}: {e}"))?;
+    port.write_all(line.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
+    let _ = port.flush();
+    let mut raw_buf = Vec::new();
+    let mut last_cr = false;
+    let mut chunk = [0u8; 512];
+    while started.elapsed().as_millis() < timeout_ms as u128 {
+        match port.read(&mut chunk) {
+            Ok(n) if n > 0 => raw_buf.extend_from_slice(&chunk[..n]),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+            Err(e) => return Err(format!("read failed: {e}")),
+        }
+        let mut lines = Vec::new();
+        drain_lines_into(&mut raw_buf, &mut last_cr, &mut lines);
+        for l in lines {
+            if l.starts_with(expect_prefix) || l.starts_with("[s6f0m] err:") {
+                return Ok((path, l));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    Err("timeout waiting for XIAO reply".to_string())
+}
+
+fn parse_pin_kv(reply: &str) -> Value {
+    let mut obj = serde_json::Map::new();
+    for tok in reply.split_whitespace() {
+        if let Some((k, v)) = tok.split_once('=') {
+            if let Ok(n) = v.parse::<i64>() {
+                obj.insert(k.to_string(), json!(n));
+            } else {
+                obj.insert(k.to_string(), json!(v));
+            }
+        }
+    }
+    Value::Object(obj)
+}
+
+fn cmd_pin_cmd(st: &mut HostState, data: &Value) -> Value {
+    let action = data.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let pin = data.get("pin").and_then(|v| v.as_str()).unwrap_or("D0").to_ascii_uppercase();
+    if action == "poll" {
+        if st.serial.is_none() && xiao_cdc_path().is_none() {
+            return json!({ "ok": false, "offline": true, "pins": {} });
+        }
+        return match cdc_transact(st, "@s6 pin poll\n", "[s6f0m] pinpoll", 260) {
+            Ok((path, reply)) => {
+                if reply.starts_with("[s6f0m] err:") {
+                    return json!({ "ok": false, "path": path, "error": reply.trim_start_matches("[s6f0m] err:").trim() });
+                }
+                let mut pins = serde_json::Map::new();
+                for tok in reply.trim_start_matches("[s6f0m] pinpoll").split_whitespace() {
+                    if tok == "none" { continue; }
+                    let parts: Vec<&str> = tok.split(':').collect();
+                    if parts.len() >= 3 && is_valid_d_pin(parts[0]) {
+                        match parts[1] {
+                            "in" if parts.len() >= 4 => {
+                                pins.insert(parts[0].to_string(), json!({
+                                    "mode": "in",
+                                    "val": parts[2].parse::<i32>().unwrap_or(0),
+                                    "mv": parts[3].parse::<i32>().unwrap_or(-1),
+                                }));
+                            }
+                            "out" => {
+                                pins.insert(parts[0].to_string(), json!({
+                                    "mode": "out",
+                                    "mv": parts[2].parse::<i32>().unwrap_or(0),
+                                }));
+                            }
+                            "i2s" => {
+                                pins.insert(parts[0].to_string(), json!({ "mode": "i2s" }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                json!({ "ok": true, "path": path, "reply": reply, "pins": pins })
+            }
+            Err(e) => json!({ "ok": false, "error": e }),
+        };
+    }
+
+    let is_all_off = action == "off" && pin.eq_ignore_ascii_case("ALL");
+    if !is_all_off && !is_valid_d_pin(&pin) {
+        return json!({ "ok": false, "error": format!("Invalid pin '{pin}' (use D0..D10)") });
+    }
+    let key = if is_all_off { "ALL".to_string() } else { pin.clone() };
+    if let Err(msg) = check_pin_rate_limit(st, &key) {
+        return json!({ "ok": false, "rate_limited": true, "error": msg });
+    }
+    if st.serial.is_none() && xiao_cdc_path().is_none() {
+        return json!({ "ok": false, "offline": true, "error": "No XIAO CDC port connected" });
+    }
+    let line = match action {
+        "in" => format!("@s6 pin in {pin}\n"),
+        "out" => {
+            let mv = data.get("mv").and_then(|v| v.as_u64()).unwrap_or(0).min(3300);
+            format!("@s6 pin out {pin} {mv}\n")
+        }
+        "off" => {
+            if is_all_off { "@s6 pin off all\n".to_string() } else { format!("@s6 pin off {pin}\n") }
+        }
+        _ => return json!({ "ok": false, "error": format!("unknown pin action '{action}'") }),
+    };
+    match cdc_transact(st, &line, "[s6f0m] pin ", 400) {
+        Ok((path, reply)) => {
+            if reply.starts_with("[s6f0m] err:") {
+                let err = reply.trim_start_matches("[s6f0m] err:").trim();
+                let rl = err.to_ascii_lowercase().contains("rate limit");
+                return json!({ "ok": false, "path": path, "rate_limited": rl, "error": err, "reply": reply });
+            }
+            let kv = parse_pin_kv(&reply);
+            json!({ "ok": true, "path": path, "pin": pin, "action": action, "reply": reply, "data": kv })
+        }
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+fn cmd_i2s_cmd(st: &mut HostState, data: &Value) -> Value {
+    let action = data.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let now = Instant::now();
+    if let Some(prev) = st.last_i2s_cmd {
+        let elapsed = now.duration_since(prev);
+        if elapsed < Duration::from_millis(150) {
+            return json!({ "ok": false, "rate_limited": true, "error": format!("I2S rate limit: wait {} ms", 150 - elapsed.as_millis()) });
+        }
+    }
+    st.last_i2s_cmd = Some(now);
+    if st.serial.is_none() && xiao_cdc_path().is_none() {
+        return json!({ "ok": false, "offline": true, "error": "No XIAO CDC port connected" });
+    }
+    let line = match action {
+        "stop" => "@s6 i2s stop\n".to_string(),
+        "start" => {
+            let preset = data.get("preset").and_then(|v| v.as_u64()).unwrap_or(0).min(2);
+            let rate = data.get("rate").and_then(|v| v.as_u64()).unwrap_or(44100).clamp(8000, 48000);
+            let freq = data.get("freq").and_then(|v| v.as_u64()).unwrap_or(440).clamp(50, 8000);
+            let vol = data.get("vol").and_then(|v| v.as_u64()).unwrap_or(40).min(100);
+            let wave = match data.get("wave").and_then(|v| v.as_str()).unwrap_or("sine") {
+                "square" | "1" => "square",
+                "saw" | "2" => "saw",
+                _ => "sine",
+            };
+            format!("@s6 i2s start {preset} {rate} {freq} {vol} {wave}\n")
+        }
+        _ => return json!({ "ok": false, "error": format!("unknown i2s action '{action}'") }),
+    };
+    match cdc_transact(st, &line, "[s6f0m] i2s ", 500) {
+        Ok((path, reply)) => {
+            if reply.starts_with("[s6f0m] err:") {
+                return json!({ "ok": false, "path": path, "error": reply.trim_start_matches("[s6f0m] err:").trim(), "reply": reply });
+            }
+            json!({ "ok": true, "active": action == "start", "path": path, "reply": reply, "data": parse_pin_kv(&reply) })
+        }
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
 fn handle_command(state: &Arc<Mutex<HostState>>, cmd: &str, data: &Value) -> Value {
     // Flash builds and copies a UF2 for several seconds. Do not hold the state
     // mutex while doing it, so serial polls and the UI stay responsive.
@@ -1412,6 +1674,8 @@ fn handle_command(state: &Arc<Mutex<HostState>>, cmd: &str, data: &Value) -> Val
         "light_live" => cmd_light_live(&mut st, data),
         "light_resume" => cmd_light_resume(&mut st),
         "light_info" => cmd_light_info(&mut st),
+        "pin_cmd" => cmd_pin_cmd(&mut st, data),
+        "i2s_cmd" => cmd_i2s_cmd(&mut st, data),
         "serial_connect" => cmd_serial_connect(&mut st, data),
         "serial_poll" => cmd_serial_poll(&mut st),
         "serial_write" => cmd_serial_write(&mut st, data),
@@ -1429,13 +1693,17 @@ fn self_test() -> i32 {
     let dir = env::temp_dir().join(format!("s6f0m-selftest-{}", std::process::id()));
     let _ = fs::create_dir_all(&dir);
     ensure_builtin_project_fogs(&dir);
-    let st = HostState {
+    let mut st = HostState {
         config_dir: dir.clone(),
         current_path: None,
         current_name: "rgb.mfbs".to_string(),
         serial: None,
         serial_buf: Vec::new(),
         serial_last_cr: false,
+        serial_extra: Vec::new(),
+        last_pin_cmd: HashMap::new(),
+        pin_cmd_times: VecDeque::new(),
+        last_i2s_cmd: None,
     };
     let mut all_ok = true;
     for (file, _, _, _, src) in EXAMPLES {
@@ -1471,13 +1739,16 @@ fn self_test() -> i32 {
     let r_ok = light_rgb.pointer("/lights/rgb/r").and_then(|v| v.as_f64()).unwrap_or(100.0) < 5.0;
     let light_neo = cmd_run(&st, &json!({ "content": DEFAULT_SOURCE, "name": "rgb.mfbs", "cycles": 1, "light": { "target": "neo", "hue": 240, "sat": 100, "bright": 100 } }));
     let b_ok = light_neo.pointer("/lights/neo/b").and_then(|v| v.as_u64()).unwrap_or(0) > 245;
+    let rl_ok = check_pin_rate_limit(&mut st, "D0").is_ok() && check_pin_rate_limit(&mut st, "D0").is_err();
+    let kv = parse_pin_kv("[s6f0m] pin D0 in val=1 raw=2048 mv=1650");
+    let kv_ok = kv.get("val").and_then(|v| v.as_i64()) == Some(1) && kv.get("mv").and_then(|v| v.as_i64()) == Some(1650);
     let lights_ok = g_ok && r_ok && b_ok;
     let compiled = compile_for(&st, DEFAULT_SOURCE, "rgb.mfbs");
     let uf2 = compiled.ok().and_then(|c| build_firmware(&c.module).ok()).map(|u| u.len()).unwrap_or(0);
     let css = INDEX_HTML.len();
-    println!("self-test: run_ok={ok} examples_ok={all_ok} examples={} log_lines={} pins={pins} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} lights_ok={lights_ok} desktop_html_bytes={css}", EXAMPLES.len(), log.lines().count());
+    println!("self-test: run_ok={ok} examples_ok={all_ok} examples={} log_lines={} pins={pins} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} lights_ok={lights_ok} rl_ok={rl_ok} kv_ok={kv_ok} desktop_html_bytes={css}", EXAMPLES.len(), log.lines().count());
     let _ = fs::remove_dir_all(&dir);
-    if ok && all_ok && total > 0 && pins > 0 && uf2 > 0 && lights_ok { 0 } else { 1 }
+    if ok && all_ok && total > 0 && pins > 0 && uf2 > 0 && lights_ok && rl_ok && kv_ok { 0 } else { 1 }
 }
 
 #[cfg(target_os = "linux")]
@@ -1552,6 +1823,10 @@ fn main() {
             serial: None,
             serial_buf: Vec::new(),
             serial_last_cr: false,
+            serial_extra: Vec::new(),
+            last_pin_cmd: HashMap::new(),
+            pin_cmd_times: VecDeque::new(),
+            last_i2s_cmd: None,
         };
         let out = cmd_wipe(&mut st, &json!({ "path": path }));
         println!("{out}");
@@ -1570,6 +1845,10 @@ fn main() {
             serial: None,
             serial_buf: Vec::new(),
             serial_last_cr: false,
+            serial_extra: Vec::new(),
+            last_pin_cmd: HashMap::new(),
+            pin_cmd_times: VecDeque::new(),
+            last_i2s_cmd: None,
         };
         let c = cmd_serial_connect(&mut st, &json!({ "path": port, "baud": 115200 }));
         println!("serial_connect: {c}");
@@ -1664,6 +1943,10 @@ fn main() {
         serial: None,
         serial_buf: Vec::new(),
         serial_last_cr: false,
+        serial_extra: Vec::new(),
+        last_pin_cmd: HashMap::new(),
+        pin_cmd_times: VecDeque::new(),
+        last_i2s_cmd: None,
     }));
 
     let boot = json!({
