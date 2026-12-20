@@ -1330,9 +1330,10 @@ fn write_cdc_line(st: &mut HostState, line: &str) -> Result<String, String> {
     }
     let path = xiao_cdc_path().ok_or_else(|| "No XIAO CDC serial port found".to_string())?;
     let mut port = serialport::new(&path, 115_200)
-        .timeout(Duration::from_millis(120))
+        .timeout(Duration::from_millis(80))
         .open()
         .map_err(|e| format!("cannot open {path}: {e}"))?;
+    let _ = port.write_data_terminal_ready(true);
     port.write_all(line.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
     let _ = port.flush();
     Ok(path)
@@ -1452,15 +1453,17 @@ fn cdc_transact(st: &mut HostState, line: &str, expect_prefix: &str, timeout_ms:
             if let Some(m) = matched {
                 return Ok((path, m));
             }
-            std::thread::sleep(Duration::from_millis(8));
+            std::thread::sleep(Duration::from_millis(3));
         }
         return Err("timeout waiting for XIAO reply".to_string());
     }
     let path = xiao_cdc_path().ok_or_else(|| "No XIAO CDC serial port found".to_string())?;
+    // Also tighten sleep interval inside cdc_transact from 8ms -> 3ms for crisp low-latency replies
     let mut port = serialport::new(&path, 115_200)
-        .timeout(Duration::from_millis(20))
+        .timeout(Duration::from_millis(15))
         .open()
         .map_err(|e| format!("cannot open {path}: {e}"))?;
+    let _ = port.write_data_terminal_ready(true);
     port.write_all(line.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
     let _ = port.flush();
     let mut raw_buf = Vec::new();
@@ -1480,7 +1483,7 @@ fn cdc_transact(st: &mut HostState, line: &str, expect_prefix: &str, timeout_ms:
                 return Ok((path, l));
             }
         }
-        std::thread::sleep(Duration::from_millis(8));
+        std::thread::sleep(Duration::from_millis(3));
     }
     Err("timeout waiting for XIAO reply".to_string())
 }

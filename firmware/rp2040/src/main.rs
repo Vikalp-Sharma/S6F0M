@@ -61,11 +61,11 @@ static mut LIVE_B: u8 = 0;
 static mut LIVE_DIRTY: bool = false;
 static mut INFO_REQ: bool = false;
 
-// Pending pin command slot (single-core cooperative dispatch)
-static mut PIN_CMD_PENDING: bool = false;
-static mut PIN_CMD_KIND: u8 = 0; // 1=in, 2=out, 3=off, 4=off_all, 5=poll
-static mut PIN_CMD_IDX: u8 = 0;  // 0..10 (D0..D10)
-static mut PIN_CMD_MV: u16 = 0;  // 0..3300 mV
+// 4-slot cooperative ring queue for pin commands so burst USB packets hit rate limiting cleanly
+const PIN_Q_CAP: usize = 4;
+static mut PIN_Q: [(u8, u8, u16); PIN_Q_CAP] = [(0, 0, 0); PIN_Q_CAP];
+static mut PIN_Q_HEAD: usize = 0;
+static mut PIN_Q_LEN: usize = 0;
 static mut PIN_POLL_PENDING: bool = false;
 
 // Pending I2S command slot
@@ -252,6 +252,28 @@ fn next_tok<'a>(s: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
     Some(&s[start..*pos])
 }
 
+fn enqueue_pin_cmd(kind: u8, idx: u8, mv: u16) {
+    unsafe {
+        if PIN_Q_LEN < PIN_Q_CAP {
+            let slot = (PIN_Q_HEAD + PIN_Q_LEN) % PIN_Q_CAP;
+            PIN_Q[slot] = (kind, idx, mv);
+            PIN_Q_LEN += 1;
+        }
+    }
+}
+
+fn dequeue_pin_cmd() -> Option<(u8, u8, u16)> {
+    unsafe {
+        if PIN_Q_LEN == 0 {
+            return None;
+        }
+        let item = PIN_Q[PIN_Q_HEAD];
+        PIN_Q_HEAD = (PIN_Q_HEAD + 1) % PIN_Q_CAP;
+        PIN_Q_LEN -= 1;
+        Some(item)
+    }
+}
+
 fn parse_usb_command(line: &[u8]) -> bool {
     unsafe {
         if line == b"@s6 run" || line == b"@s6 resume" {
@@ -272,33 +294,23 @@ fn parse_usb_command(line: &[u8]) -> bool {
             let op = match next_tok(line, &mut pos) { Some(t) => t, None => return false };
             if op == b"in" {
                 let p = match next_tok(line, &mut pos).and_then(parse_d_pin) { Some(v) => v, None => return false };
-                PIN_CMD_KIND = 1;
-                PIN_CMD_IDX = p;
-                PIN_CMD_MV = 0;
-                PIN_CMD_PENDING = true;
+                enqueue_pin_cmd(1, p, 0);
                 return true;
             }
             if op == b"out" {
                 let p = match next_tok(line, &mut pos).and_then(parse_d_pin) { Some(v) => v, None => return false };
                 let mv = match next_tok(line, &mut pos).and_then(parse_dec_u32) { Some(v) if v <= 3300 => v as u16, _ => return false };
-                PIN_CMD_KIND = 2;
-                PIN_CMD_IDX = p;
-                PIN_CMD_MV = mv;
-                PIN_CMD_PENDING = true;
+                enqueue_pin_cmd(2, p, mv);
                 return true;
             }
             if op == b"off" {
                 let tok = match next_tok(line, &mut pos) { Some(t) => t, None => return false };
                 if tok == b"all" {
-                    PIN_CMD_KIND = 4;
-                    PIN_CMD_IDX = 0;
-                    PIN_CMD_PENDING = true;
+                    enqueue_pin_cmd(4, 0, 0);
                     return true;
                 }
                 let p = match parse_d_pin(tok) { Some(v) => v, None => return false };
-                PIN_CMD_KIND = 3;
-                PIN_CMD_IDX = p;
-                PIN_CMD_PENDING = true;
+                enqueue_pin_cmd(3, p, 0);
                 return true;
             }
             return false;
@@ -1033,7 +1045,7 @@ impl Rp2040Board {
         unsafe {
             INFO_REQ = false;
         }
-        say(self, "[s6f0m] info: v0.2.2 · RAM ");
+        say(self, "[s6f0m] info: v0.2.3 · RAM ");
         say_u32(self, self.last_ram_tenths / 10);
         say(self, ".");
         say_u32(self, self.last_ram_tenths % 10);
@@ -1195,11 +1207,7 @@ impl Rp2040Board {
     }
 
     fn pin_service(&mut self) {
-        if unsafe { PIN_CMD_PENDING } {
-            let (kind, idx, mv) = unsafe {
-                PIN_CMD_PENDING = false;
-                (PIN_CMD_KIND, PIN_CMD_IDX, PIN_CMD_MV)
-            };
+        while let Some((kind, idx, mv)) = dequeue_pin_cmd() {
             if kind == 4 {
                 for d in 0..11usize {
                     let gpio = D_PIN_GPIO[d];
@@ -2139,7 +2147,7 @@ fn idle_loop(board: &mut Rp2040Board) -> ! {
 pub extern "C" fn rust_entry() -> ! {
     let mut board = Rp2040Board::new();
     board.init_hardware();
-    say(&mut board, "\r\nS6F0M RP2040 runtime v0.2.2 · USB CDC 2e8a:000a\r\n");
+    say(&mut board, "\r\nS6F0M RP2040 runtime v0.2.3 · USB CDC 2e8a:000a\r\n");
 
     let len = match module_len_at_flash() {
         Some(len) => len,

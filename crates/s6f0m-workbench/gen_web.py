@@ -1,8 +1,25 @@
 #!/usr/bin/env python3
-"""Generate self-contained S6F0M Workbench v2.1 HTML with all app data embedded."""
+"""Generate self-contained S6F0M Workbench v0.2.3 HTML with all app data embedded."""
 import base64
 import json
+import re
 from pathlib import Path
+
+
+def minify_css(src: str) -> str:
+    """Safe CSS minifier: strips comments & redundant whitespace without touching calc()/functions."""
+    # Strip /* ... */ comments.
+    out = re.sub(r"/\*[\s\S]*?\*/", "", src)
+    # Collapse runs of whitespace to a single space.
+    out = re.sub(r"\s+", " ", out)
+    # Remove spaces around structural delimiters only (keeps spaces inside calc(), linear-gradient(), etc.).
+    out = re.sub(r"\s*([{}:;,>])\s*", r"\1", out)
+    # Remove trailing semicolons before closing braces.
+    out = out.replace(";}", "}")
+    # Restore space after ':' for CSS pseudo-selectors inside not/where? No, CSS selectors rarely break;
+    # safely keep space before '(' in @media queries like 'and ('!
+    out = out.replace("and(", "and (")
+    return out.strip()
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "crates/s6f0m-workbench/web"
@@ -70,13 +87,13 @@ for name, desc, builtin in FOGS_META:
     })
 
 embedded_data = json.dumps(
-    {"version": "0.2.2", "examples": examples, "fogs": fogs},
+    {"version": "0.2.3", "examples": examples, "fogs": fogs},
     ensure_ascii=False,
     separators=(",", ":"),
 ).replace("</", "<\\/")
 
 template = (V2 / "template.html").read_text(encoding="utf-8")
-css = (V2 / "v2.css").read_text(encoding="utf-8")
+css = minify_css((V2 / "v2.css").read_text(encoding="utf-8"))
 js = (V2 / "v2.js").read_text(encoding="utf-8")
 
 # Inject integrated app data right before the app script.

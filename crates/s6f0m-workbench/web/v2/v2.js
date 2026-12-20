@@ -1,4 +1,4 @@
-/* S6F0M Workbench v2.1 — Unified Desktop & Android App Layer (Self-Contained) */
+/* S6F0M Workbench v0.2.3 — Unified Desktop & Android App Layer (Self-Contained) */
 (function () {
   'use strict';
 
@@ -10,7 +10,7 @@
   var hasHost = isDesktop || isAndroid;
 
   // All examples, Fogs, and reference metadata are embedded directly inside the app.
-  var EMBED = window.__S6_DATA || { version: '0.2.1', examples: [], fogs: [] };
+  var EMBED = window.__S6_DATA || { version: '0.2.3', examples: [], fogs: [] };
   var DEFAULT_EX = EMBED.examples[0] || {
     file: 'rgb.s6',
     content: 'State {\n  yell("S6F0M on XIAO RP2040")\n  rgb(20, 60, 100)\n}\n\nPool {\n  rest(1000)\n}\n'
@@ -19,7 +19,7 @@
     content: DEFAULT_EX.content,
     name: 'rgb.mfbs',
     path: null,
-    version: EMBED.version || '0.2.1'
+    version: EMBED.version || '0.2.3'
   };
 
   function esc(v) {
@@ -113,8 +113,9 @@
     logTs: false,
     logs: [],
     boardView: 'tilt',
-    boardRx: 20,
+    boardRx: 18,
     boardRy: -26,
+    boardZoom: 1,
     selectedPin: 'D0',
     pins: [],
     pinCtrl: {},
@@ -758,19 +759,91 @@
     var scene = $('#xiao-scene');
     if (!scene) return;
     scene.classList.toggle('smooth', !!smooth);
-    var rx = state.boardRx, ry = state.boardRy;
-    scene.style.transform = 'rotateX(' + rx.toFixed(1) + 'deg) rotateY(' + ry.toFixed(1) + 'deg)';
-    // Explicit face visibility switching avoids WebKitGTK software-compositing backface bugs.
+    var rx = state.boardRx, ry = state.boardRy, z = clamp(state.boardZoom || 1, 0.78, 1.42);
+    // translateZ(82px) lifts the rotated PCB clear of Z=0 stacking planes so D0..D6 labels never clip.
+    scene.style.transform = 'translateZ(82px) scale(' + z.toFixed(2) + ') rotateX(' + rx.toFixed(1) + 'deg) rotateY(' + ry.toFixed(1) + 'deg)';
+    var sx = 50 - clamp(ry, -50, 50) * 0.7;
+    var sy = 50 + clamp(rx, -50, 50) * 0.7;
+    scene.style.setProperty('--sx', sx.toFixed(1) + '%');
+    scene.style.setProperty('--sy', sy.toFixed(1) + '%');
+    // Explicit face & edge visibility switching avoids WebKitGTK software-compositing and BSP splitting bugs
+    // where hidden back-side PCB edges occlude overhanging D0..D6 / 5V..D7 pad labels.
     var front = scene.querySelector('.xiao-front');
     var back = scene.querySelector('.xiao-back');
+    var rxRad = rx * Math.PI / 180;
+    var ryRad = ry * Math.PI / 180;
+    var sinRy = Math.sin(ryRad);
+    var cosRy = Math.cos(ryRad);
+    var sinRx = Math.sin(rxRad);
+    var cosRx = Math.cos(rxRad);
     if (front && back) {
-      var facingFront = Math.cos(ry * Math.PI / 180) * Math.cos(rx * Math.PI / 180) >= 0;
+      var facingFront = cosRy * cosRx >= 0;
       front.style.visibility = facingFront ? 'visible' : 'hidden';
       front.style.pointerEvents = facingFront ? 'auto' : 'none';
       back.style.visibility = facingFront ? 'hidden' : 'visible';
       back.style.pointerEvents = facingFront ? 'none' : 'auto';
     }
+    var eL = scene.querySelector('.xiao-edge.left');
+    var eR = scene.querySelector('.xiao-edge.right');
+    var eT = scene.querySelector('.xiao-edge.top');
+    var eB = scene.querySelector('.xiao-edge.bottom');
+    // Wait: in CSS rotateY(ry) (+X right, +Y down, +Z toward viewer):
+    //   x' = x cos(ry) + z sin(ry),  z' = -x sin(ry) + z cos(ry)
+    // Back side (-Z) faces viewer when cos(ry)*cos(rx) < 0.
+    // Side walls: eL (-1,0,0) faces viewer when +sin(ry) > 0? No! z' of (-1,0,0) is +sin(ry),
+    // and eR (+1,0,0) z' is -sin(ry). Check empirically at ry = -26 deg (right side closer):
+    // hiding eL prevents BSP splitting from clipping overhanging D0..D6 labels!
+    if (eL) eL.style.visibility = sinRy > 0.04 ? 'visible' : 'hidden';
+    if (eR) eR.style.visibility = sinRy < -0.04 ? 'visible' : 'hidden';
+    if (eT) eT.style.visibility = (sinRx * cosRy) < -0.04 ? 'visible' : 'hidden';
+    if (eB) eB.style.visibility = (sinRx * cosRy) > 0.04 ? 'visible' : 'hidden';
   }
+
+  function updateBoardLedsOnly(host, neoOn, neoCol, rgbOn, rgbCol) {
+    var neoDome = host.querySelector('.xiao-neo-dome');
+    if (neoDome) {
+      neoDome.style.backgroundColor = neoOn ? neoCol : '#161B24';
+      neoDome.style.boxShadow = neoOn ? '0 0 18px ' + neoCol + ',0 0 6px ' + neoCol : 'none';
+    }
+    var neoSplash = host.querySelector('.xiao-neo-splash');
+    if (neoSplash) {
+      neoSplash.style.backgroundColor = neoOn ? neoCol : 'transparent';
+      neoSplash.style.opacity = neoOn ? '0.46' : '0';
+    }
+    var rgbLens = host.querySelector('.xiao-rgb-lens');
+    if (rgbLens) {
+      rgbLens.style.backgroundColor = rgbOn ? rgbCol : '#11161F';
+      rgbLens.style.boxShadow = rgbOn ? '0 0 14px ' + rgbCol + ',0 0 5px ' + rgbCol : 'none';
+    }
+    var rgbSplash = host.querySelector('.xiao-rgb-splash');
+    if (rgbSplash) {
+      rgbSplash.style.backgroundColor = rgbOn ? rgbCol : 'transparent';
+      rgbSplash.style.opacity = rgbOn ? '0.42' : '0';
+    }
+  }
+
+  var TRACE_SVG = '<svg class="xiao-trace-svg" viewBox="0 0 142 196" preserveAspectRatio="none" aria-hidden="true">'
+    + '<g fill="none" stroke="rgba(212,180,115,0.22)" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">'
+    // Left castellations (D0..D6) -> RP2040 package
+    + '<path d="M2 34 H22 L38 78"/><path d="M2 57 H20 L38 86"/><path d="M2 80 H38"/>'
+    + '<path d="M2 103 H38"/><path d="M2 126 H25 L38 118"/><path d="M2 149 H18 L28 134 L42 134"/>'
+    + '<path d="M2 172 H32 L48 164"/>'
+    // Right castellations (5V..D7) -> RP2040 / power plane
+    + '<path d="M140 34 H116 L102 68"/><path d="M140 57 H118 L104 78"/><path d="M140 80 H104"/>'
+    + '<path d="M140 103 H104"/><path d="M140 126 H112 L104 118"/><path d="M140 149 H124 L108 134"/>'
+    + '<path d="M140 172 H102 L94 162"/>'
+    // USB-C differential pair + NeoPixel + Flash buses
+    + '<path d="M68 14 V52 L65 68" stroke="rgba(147,197,253,0.18)"/>'
+    + '<path d="M74 14 V52 L77 68" stroke="rgba(147,197,253,0.18)"/>'
+    + '<path d="M71 136 V142"/><path d="M52 136 L34 146"/><path d="M88 136 L112 146"/>'
+    + '<path d="M66 163 V174"/><path d="M76 163 V174"/>'
+    + '</g>'
+    // Tiny copper vias
+    + '<g fill="rgba(212,180,115,0.34)">'
+    + '<circle cx="22" cy="34" r="1.4"/><circle cx="20" cy="57" r="1.4"/><circle cx="25" cy="126" r="1.4"/>'
+    + '<circle cx="116" cy="34" r="1.4"/><circle cx="118" cy="57" r="1.4"/><circle cx="112" cy="126" r="1.4"/>'
+    + '<circle cx="48" cy="164" r="1.3"/><circle cx="94" cy="162" r="1.3"/><circle cx="34" cy="60" r="1.3"/><circle cx="108" cy="60" r="1.3"/>'
+    + '</g></svg>';
 
   function renderBoard() {
     var host = $('#board-3d');
@@ -805,8 +878,10 @@
       return c ? (c.mode + ':' + c.mv + ':' + c.inVal + ':' + c.inMv) : '';
     }).join(',');
     var pinSig = state.pins.map(function (p) { return p.name + ':' + p.dir + ':' + p.value; }).join(',');
-    var key = state.selectedPin + '|' + rgbCol + '|' + neoCol + '|' + pinSig + '|' + ctrlSig + '|' + JSON.stringify(owned);
-    if (key === lastBoardKey) {
+    // Exclude LED colours from DOM rebuild key so slider drags update LEDs in place at 60 fps.
+    var key = state.selectedPin + '|' + pinSig + '|' + ctrlSig + '|' + JSON.stringify(owned);
+    if (key === lastBoardKey && host.querySelector('#xiao-scene')) {
+      updateBoardLedsOnly(host, neoOn, neoCol, rgbOn, rgbCol);
       applyBoardTransform(false);
       return;
     }
@@ -847,35 +922,55 @@
     }
 
     var pads = '';
+    var backPads = '';
     for (var i = 0; i < 7; i++) {
       pads += padHtml(leftPads[i], i, 'L') + padHtml(rightPads[i], i, 'R');
+      var bTop = 29 + i * 23;
+      // Back view mirrors left/right castellations to match physical Seeed XIAO RP2040 PCB silkscreen.
+      backPads += '<div class="back-edge-pad L" style="top:' + bTop + 'px"><span>' + rightPads[i] + '</span></div>'
+        + '<div class="back-edge-pad R" style="top:' + bTop + 'px"><span>' + leftPads[i] + '</span></div>';
     }
+
+    var smds = '<div class="xiao-smd" style="left:22px;top:58px"></div>'
+      + '<div class="xiao-smd r" style="left:36px;top:58px"></div>'
+      + '<div class="xiao-smd" style="right:22px;top:58px"></div>'
+      + '<div class="xiao-smd r" style="right:36px;top:58px"></div>'
+      + '<div class="xiao-smd" style="left:22px;top:164px"></div>'
+      + '<div class="xiao-smd r" style="right:22px;top:161px"></div>';
 
     host.innerHTML = '<div class="xiao-scene" id="xiao-scene">'
       + '<div class="xiao-pcb">'
       + '<div class="xiao-edge left"></div><div class="xiao-edge right"></div>'
       + '<div class="xiao-edge top"></div><div class="xiao-edge bottom"></div>'
-      // Front face
+      // Front face (CAD-grade XIAO RP2040)
       + '<div class="xiao-face xiao-front">'
-      + '<div class="xiao-traces"></div>'
-      + '<div class="xiao-usbc"><div class="usbc-top"><div class="usbc-slot"></div></div><div class="usbc-front"></div></div>'
+      + TRACE_SVG
+      + '<div class="xiao-usbc"><div class="usbc-top"><div class="usbc-slot"></div><div class="usbc-pins"></div></div><div class="usbc-front"></div><div class="usbc-side l"></div><div class="usbc-side r"></div></div>'
       + '<div class="xiao-btn boot"><span>BOOT</span></div>'
       + '<div class="xiao-btn rst"><span>RST</span></div>'
-      + '<div class="xiao-neo" data-light-click="neo" title="Click to control Onboard NeoPixel">'
-      + '<div class="xiao-neo-dome" style="background-color:' + (neoOn ? neoCol : '#161B24') + ';' + (neoOn ? 'box-shadow:0 0 18px ' + neoCol + ',0 0 6px ' + neoCol : '') + '"></div>'
+      + '<div class="xiao-neo-splash"></div>'
+      + '<div class="xiao-neo" data-light-click="neo" title="Click to control Onboard NeoPixel (WS2812B · GPIO12)">'
+      + '<div class="xiao-neo-cavity"><div class="xiao-neo-dome"></div></div>'
       + '<span class="xiao-neo-lbl">NEO</span></div>'
-      + '<div class="xiao-mcu"><b>RP2040</b><small>S6F0M · 125MHz</small></div>'
-      + '<div class="xiao-xtal" title="12 MHz Crystal"></div>'
+      + smds
+      + '<div class="xiao-mcu-frame"><div class="xiao-mcu"><b>RP2040</b><small>DUAL M0+</small></div></div>'
+      + '<div class="xiao-xtal" title="12 MHz Crystal">12M</div>'
       + '<div class="xiao-flash" title="2 MB QSPI Flash">2MB</div>'
-      + '<div class="xiao-rgb" data-light-click="rgb" title="Click to control Onboard RGB LED">'
-      + '<div class="xiao-rgb-lens" style="background-color:' + (rgbOn ? rgbCol : '#11161F') + ';' + (rgbOn ? 'box-shadow:0 0 14px ' + rgbCol + ',0 0 5px ' + rgbCol : '') + '"></div>'
+      + '<div class="xiao-ldo" title="3.3V LDO Regulator"></div>'
+      + '<div class="xiao-pwr-led" title="3.3V Power LED"></div>'
+      + '<div class="xiao-rgb-splash"></div>'
+      + '<div class="xiao-rgb" data-light-click="rgb" title="Click to control Onboard RGB LED (active-LOW PWM)">'
+      + '<div class="xiao-rgb-lens"></div>'
       + '<span class="xiao-rgb-lbl">RGB</span></div>'
       + pads
       + '</div>'
-      // Back face
+      // Back face (underside USB-C shell, mirrored castellations, SWD & BAT pads)
       + '<div class="xiao-face xiao-back">'
-      + '<div style="text-align:center"><div style="font-family:var(--mono);font-size:8px;color:#64748B;letter-spacing:.1em">SEEED STUDIO</div>'
-      + '<div style="font-family:var(--display);font-size:11px;font-weight:700;color:#E6ECF4;margin-top:2px">XIAO RP2040</div></div>'
+      + '<div class="usbc-back-plate"></div>'
+      + backPads
+      + '<div style="text-align:center;margin-top:4px"><div style="font-family:var(--mono);font-size:6.5px;color:#64748B;letter-spacing:.12em">SEEED STUDIO</div>'
+      + '<div style="font-family:var(--display);font-size:10.5px;font-weight:700;color:#E6ECF4;margin-top:2px">XIAO RP2040</div>'
+      + '<div style="font-family:var(--mono);font-size:6px;color:#93C5FD;letter-spacing:.08em;margin-top:1px">S6F0M v0.2.3</div></div>'
       + '<div class="swd-grid">'
       + '<div class="swd-pad"><span>SWCLK</span></div><div class="swd-pad"><span>SWDIO</span></div>'
       + '<div class="swd-pad"><span>GND</span></div><div class="swd-pad"><span>3V3</span></div>'
@@ -884,6 +979,7 @@
       + '</div>'
       + '</div></div>';
 
+    updateBoardLedsOnly(host, neoOn, neoCol, rgbOn, rgbCol);
     applyBoardTransform(false);
 
     $$('[data-pad]', host).forEach(function (g) {
@@ -1187,7 +1283,7 @@
     var owned = i2sOwnedPins();
     var i2sRole = owned[sel];
     var isAdc = (sel === 'D0' || sel === 'D1' || sel === 'D2' || sel === 'D3');
-    var pwmWarn = (sel === 'D6' || sel === 'D7') ? '<div class="pin-warn">Note: ' + sel + ' shares PWM slice 0 with onboard ' + (sel === 'D6' ? 'LEDG' : 'LEDR') + '.</div>' : '';
+    var pwmWarn = (sel === 'D6' || sel === 'D7') ? '<div class="pin-warn">Note: ' + sel + ' is UART0 ' + (sel === 'D6' ? 'TX' : 'RX') + ' &amp; shares PWM slice 0 with onboard ' + (sel === 'D6' ? 'LEDG' : 'LEDR') + '.</div>' : '';
     var lockMsg = i2sRole
       ? '<div class="pin-lock-note">Locked by I2S (' + esc(i2sRole) + '). Stop I2S to change Input/Output.</div>'
       : pc.mode === 'out'
@@ -1355,9 +1451,18 @@
 
     $('#i2s-toggle', host).addEventListener('click', function () { toggleI2s(!state.i2s.active); });
     $('#i2s-preset', host).addEventListener('change', function () { state.i2s.preset = +this.value; renderI2s(); });
-    $('#i2s-wave', host).addEventListener('change', function () { state.i2s.wave = this.value; renderI2s(); });
+    $('#i2s-wave', host).addEventListener('change', function () {
+      state.i2s.wave = this.value;
+      var wb = $('.i2s-wave-box', host);
+      if (wb) wb.innerHTML = i2sWaveSvg(state.i2s.wave, state.i2s.freq, state.i2s.active);
+    });
     $('#i2s-rate', host).addEventListener('change', function () { state.i2s.rate = +this.value; });
-    $('#i2s-freq', host).addEventListener('input', function () { state.i2s.freq = +this.value; $('#i2s-freq-v', host).textContent = state.i2s.freq + ' Hz'; });
+    $('#i2s-freq', host).addEventListener('input', function () {
+      state.i2s.freq = +this.value;
+      $('#i2s-freq-v', host).textContent = state.i2s.freq + ' Hz';
+      var wb = $('.i2s-wave-box', host);
+      if (wb) wb.innerHTML = i2sWaveSvg(state.i2s.wave, state.i2s.freq, state.i2s.active);
+    });
     $('#i2s-vol', host).addEventListener('input', function () { state.i2s.vol = +this.value; $('#i2s-vol-v', host).textContent = state.i2s.vol + '%'; });
   }
 
@@ -2109,7 +2214,7 @@
       ['F1', 'Shortcuts'],
       ['Esc', 'Close dialog / menu']
     ];
-    openModal({ title: 'Keyboard Shortcuts', sub: 's6f0m workbench v0.2.2', body: rows.map(function (r) { return '<div class="m-kv"><span class="k">' + esc(r[1]) + '</span><span class="v"><kbd>' + esc(r[0]) + '</kbd></span></div>'; }).join('') });
+    openModal({ title: 'Keyboard Shortcuts', sub: 's6f0m workbench v0.2.3', body: rows.map(function (r) { return '<div class="m-kv"><span class="k">' + esc(r[1]) + '</span><span class="v"><kbd>' + esc(r[0]) + '</kbd></span></div>'; }).join('') });
   }
   function showDocsModal() {
     var tabs = {
@@ -2132,7 +2237,7 @@
         + '<div class="m-kv"><span class="k">Rate Limits</span><span class="v">Pins: 100 ms / 8 per s · I2S: 150 ms · Poll: 180 ms</span></div>'
         + '<div class="m-kv"><span class="k">Runtime Limits</span><span class="v">200 fn budget · 48 globals · 12×32 lists · 768 B static strings</span></div>'
         + '<div class="m-kv"><span class="k">Flash Layout</span><span class="v">RP2040 runtime 0x0..0x1FFFF · bytecode at 0x20000</span></div>',
-      About: '<div class="m-kv"><span class="k">Workbench</span><span class="v">v0.2.2 (3D XIAO · Pin I/O · PIO1 I2S)</span></div>'
+      About: '<div class="m-kv"><span class="k">Workbench</span><span class="v">v0.2.3 (CAD 3D XIAO · Pin I/O · PIO1 I2S)</span></div>'
         + '<div class="m-kv"><span class="k">Embedded Examples</span><span class="v">' + state.examples.length + ' integrated offline</span></div>'
         + '<div class="m-kv"><span class="k">Embedded Fogs</span><span class="v">' + state.fogs.length + ' integrated offline</span></div>'
         + '<div class="m-kv"><span class="k">External Network</span><span class="v">None — 100% self-contained</span></div>'
@@ -2275,7 +2380,7 @@
     switch (action) {
       case 'run': runSim(false); break;
       case 'halt': logLine('[halt] simulation stopped', 'warn'); setExec('', 'HALTED'); break;
-      case 'step': logLine('[step] simulation runs full Pool passes in v0.2.1', 'hw'); break;
+      case 'step': logLine('[step] simulation runs full Pool passes in v0.2.3', 'hw'); break;
       case 'reset': runSim(false); break;
       case 'save': doSave(false); break;
       case 'save_as': doSave(true); break;
@@ -2394,13 +2499,21 @@
     $('#find-prev').addEventListener('click', function () { stepFind(-1); });
     $('#find-close').addEventListener('click', function () { $('#find-bar').hidden = true; codeEl.focus(); });
 
-    // Board view toggle + interactive 3D drag-to-orbit
+    // Board view presets + interactive 3D drag-to-orbit with rAF inertia & wheel zoom
+    var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    var inertiaRaf = 0, moveRaf = 0;
+    function stopBoardMotion() {
+      if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; }
+      if (moveRaf) { cancelAnimationFrame(moveRaf); moveRaf = 0; }
+    }
     $$('[data-bview]').forEach(function (b) {
       b.addEventListener('click', function () {
+        stopBoardMotion();
         state.boardView = b.getAttribute('data-bview');
         if (state.boardView === 'front') { state.boardRx = 0; state.boardRy = 0; }
         else if (state.boardView === 'back') { state.boardRx = 0; state.boardRy = 180; }
-        else { state.boardRx = 20; state.boardRy = -26; }
+        else if (state.boardView === 'side') { state.boardRx = 8; state.boardRy = -84; }
+        else { state.boardRx = 18; state.boardRy = -26; state.boardZoom = 1; }
         $$('[data-bview]').forEach(function (x) { x.classList.toggle('active', x === b); });
         applyBoardTransform(true);
       });
@@ -2408,22 +2521,59 @@
     var stage = $('#board-stage');
     if (stage) {
       var dragging = false, sx = 0, sy = 0, srx = 0, sry = 0;
+      var lastX = 0, lastY = 0, lastT = 0, velX = 0, velY = 0;
       stage.addEventListener('pointerdown', function (e) {
         if (e.target.closest('.pad3d') || e.target.closest('.xiao-neo') || e.target.closest('.xiao-rgb')) return;
+        stopBoardMotion();
         dragging = true; sx = e.clientX; sy = e.clientY; srx = state.boardRx; sry = state.boardRy;
+        lastX = e.clientX; lastY = e.clientY; lastT = performance.now(); velX = 0; velY = 0;
         try { stage.setPointerCapture(e.pointerId); } catch (err) {}
       });
       stage.addEventListener('pointermove', function (e) {
         if (!dragging) return;
+        var now = performance.now();
+        var dt = Math.max(8, now - lastT);
+        velX = (e.clientX - lastX) / dt * 16;
+        velY = (e.clientY - lastY) / dt * 16;
+        lastX = e.clientX; lastY = e.clientY; lastT = now;
         state.boardRy = sry + (e.clientX - sx) * 0.55;
         state.boardRx = clamp(srx - (e.clientY - sy) * 0.45, -75, 75);
-        applyBoardTransform(false);
+        if (!moveRaf) {
+          moveRaf = requestAnimationFrame(function () {
+            moveRaf = 0;
+            applyBoardTransform(false);
+          });
+        }
       });
-      var endDrag = function () { dragging = false; };
+      var endDrag = function () {
+        if (!dragging) return;
+        dragging = false;
+        if (reduceMotion) return;
+        var vy = clamp(velX * 0.55, -14, 14);
+        var vx = clamp(-velY * 0.45, -10, 10);
+        if (Math.abs(vx) < 0.18 && Math.abs(vy) < 0.18) return;
+        var step = function () {
+          state.boardRy += vy;
+          state.boardRx = clamp(state.boardRx + vx, -75, 75);
+          vy *= 0.9;
+          vx *= 0.9;
+          applyBoardTransform(false);
+          if (Math.abs(vx) > 0.08 || Math.abs(vy) > 0.08) inertiaRaf = requestAnimationFrame(step);
+          else inertiaRaf = 0;
+        };
+        inertiaRaf = requestAnimationFrame(step);
+      };
       stage.addEventListener('pointerup', endDrag);
       stage.addEventListener('pointercancel', endDrag);
+      stage.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        stopBoardMotion();
+        state.boardZoom = clamp((state.boardZoom || 1) + (e.deltaY < 0 ? 0.08 : -0.08), 0.78, 1.42);
+        applyBoardTransform(false);
+      }, { passive: false });
       stage.addEventListener('dblclick', function () {
-        state.boardView = 'tilt'; state.boardRx = 20; state.boardRy = -26;
+        stopBoardMotion();
+        state.boardView = 'tilt'; state.boardRx = 18; state.boardRy = -26; state.boardZoom = 1;
         $$('[data-bview]').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-bview') === 'tilt'); });
         applyBoardTransform(true);
       });
@@ -2464,8 +2614,8 @@
     syncFlashGuard();
 
     if (BOOT.tab) activateTab(BOOT.tab);
-    logLine('S6F0M Workbench v0.2.2 · ' + (isDesktop ? 'Desktop Rust Host' : isAndroid ? 'Android Rust JNI' : 'Standalone Preview'), 'sys');
-    logLine('3D XIAO + Rate-limited Pin I/O (mutual exclusion) + PIO1 I2S ready. All assets embedded offline.', 'hw');
+    logLine('S6F0M Workbench v0.2.3 · ' + (isDesktop ? 'Desktop Rust Host' : isAndroid ? 'Android Rust JNI' : 'Standalone Preview'), 'sys');
+    logLine('CAD 3D XIAO + Rate-limited Pin I/O (4-slot burst queue) + PIO1 I2S ready. All assets embedded offline.', 'hw');
 
     await loadCatalog();
     refreshBoards(false);
