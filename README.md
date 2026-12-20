@@ -117,7 +117,7 @@ Pool {
 }
 ```
 
-- `State { }` runs once at startup. `Pool { }` loops after State. Easy words also work: `Setup`/`Start`/`Begin`, `Forever`, `let`, `fn`, `if`/`when`/`elif`/`otherwise`, `repeat`, `until`, `loop`, `break`, `continue`, `return`, `say`/`print`, `sleep`/`wait`/`delay`, `mode(pin, output)`, `on`/`off`, `&&`/`||`/`!`, `x++`/`x--`.
+- `State { }` runs once at startup. `Pool { }` loops after State. Easy words also work: `Setup`/`Start`, `Forever`, `let`, `fn`, `if`/`when`/`elif`/`otherwise`, `repeat`, `until`, `loop`, `break`, `continue`, `return`, `say`/`print`, `sleep`/`wait`/`delay`, `mode(pin, output)`, `on`/`off`, `&&`/`||`/`!`, `x++`/`x--`.
 - Numbers are `f32`; booleans are `1` / `0`. Unit suffixes: `ms` (milliseconds), `s` (seconds × 1000), `k` (× 1000).
 - `hold x = value` declares a variable; assignment is `x = value`.
 - `when cond { } ... otherwise { }` — conditional.

@@ -24,7 +24,7 @@ The same language accepts friendlier words. They compile to the same bytecode, s
 
 | Common word | Same as | Meaning |
 |---|---|---|
-| `Setup { }` / `Start { }` / `Begin { }` | `State { }` | Runs once at startup |
+| `Setup { }` / `Start { }` | `State { }` | Runs once at startup (`begin()` stays usable as a Fog craft name) |
 | `Forever { }` | `Pool { }` | Loops forever after Setup |
 | `let` / `var` | `hold` | Declare a variable (`let x = 0` or global `let ticks = 0`) |
 | `fn` / `func` / `def` | `craft` | Define a helper function |

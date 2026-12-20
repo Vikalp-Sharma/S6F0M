@@ -30,7 +30,7 @@ struct Parser {
 fn is_reserved(word: &str) -> bool {
     matches!(
         word,
-        "state" | "setup" | "start" | "begin" | "pool" | "forever" | "fog" | "use"
+        "state" | "setup" | "start" | "pool" | "forever" | "fog" | "use"
             | "hold" | "let" | "var" | "craft" | "fn" | "func" | "def" | "set"
             | "when" | "if" | "else" | "elif" | "otherwise" | "ring" | "repeat"
             | "as" | "during" | "while" | "until" | "loop" | "halt" | "break"
@@ -213,8 +213,8 @@ impl Parser {
                 let body = self.parse_block()?;
                 Ok(Item::Craft { name, params, body, sp: fsp })
             }
-            "state" | "setup" | "start" | "begin" | "pool" | "forever" => {
-                let is_state = matches!(word.as_str(), "state" | "setup" | "start" | "begin");
+            "state" | "setup" | "start" | "pool" | "forever" => {
+                let is_state = matches!(word.as_str(), "state" | "setup" | "start");
                 if in_fog {
                     return self.err(format!("{} cannot be inside a Fog", if is_state { "State" } else { "Pool" }));
                 }
