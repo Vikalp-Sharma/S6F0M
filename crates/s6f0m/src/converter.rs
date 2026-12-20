@@ -20,6 +20,7 @@ enum CKind {
 #[derive(Clone, Debug)]
 struct CTok {
     kind: CKind,
+    #[allow(dead_code)]
     line: u32,
 }
 
@@ -28,6 +29,7 @@ struct CFunc {
     raw_name: String,
     params: Vec<CTok>,
     body: Vec<CTok>,
+    #[allow(dead_code)]
     file: String,
 }
 
@@ -397,8 +399,8 @@ fn translate_expr(tokens: &[CTok], cx: &mut ExprCtx) -> Result<String, String> {
                             let inside = &tokens[i + 1..close];
                             let is_cast = !inside.is_empty()
                                 && inside.iter().all(|x| match &x.kind {
-                                    CKind::Word(w) => is_type_word(w) || !w.is_empty(),
-                                    CKind::Sym(x) => x == "*" || x == "const",
+                                    CKind::Word(w) => is_type_word(w),
+                                    CKind::Sym(x) => x == "*",
                                     _ => false,
                                 })
                                 && inside.iter().any(|x| matches!(&x.kind, CKind::Word(w) if is_type_word(w)))
@@ -539,6 +541,7 @@ fn translate_expr(tokens: &[CTok], cx: &mut ExprCtx) -> Result<String, String> {
 struct Translator<'a> {
     toks: Vec<CTok>,
     pos: usize,
+    #[allow(dead_code)]
     macros: &'a HashMap<String, String>,
     lines: Vec<String>,
     indent: usize,
@@ -692,20 +695,6 @@ impl<'a> Translator<'a> {
                 }
             }
             break;
-        }
-        if i == 0 && saw_type {
-            i = 1;
-        }
-        if !saw_type {
-            // User-defined type: "TypeName name ..." where both are words.
-            if let (Some(CTok { kind: CKind::Word(t), .. }), Some(CTok { kind: CKind::Word(n), .. })) =
-                (self.toks.get(0), self.toks.get(1))
-            {
-                if t.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false) && !n.is_empty() {
-                    i = 1;
-                    saw_type = true;
-                }
-            }
         }
         if saw_type && i < self.toks.len() {
             let rest = self.toks[i..].to_vec();
@@ -1168,6 +1157,7 @@ pub fn convert_path(path: &Path, name: Option<&str>) -> Result<ConvertResult, St
         for (method, params, lines) in &rendered {
             source.push_str(&format!("  craft {method}({}) {{\n", params.join(", ")));
             for l in lines {
+                source.push_str("  ");
                 source.push_str(l);
                 source.push('\n');
             }

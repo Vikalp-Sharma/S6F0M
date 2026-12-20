@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JClass, JString};
 use jni::sys::{jbyteArray, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
@@ -18,6 +18,125 @@ use s6vm::{Module, Vm};
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 const THERMO_FOG: &str = include_str!("../../../fogs/Thermo.fog");
+
+const EXAMPLES: &[(&str, &str, &str, &str, &str)] = &[
+    ("rgb.s6", "RGB PWM Mix", "Smooth 3-channel active-LOW PWM rainbow on onboard LEDR/LEDG/LEDB.", "PWM", include_str!("../../../examples/rgb.s6")),
+    ("npxlm.s6", "NPXLM Suite", "Onboard NeoPixel + PWM RGB named colours & hue rainbows using Npxlm Fog.", "FOG", include_str!("../../../examples/npxlm.s6")),
+    ("blink.s6", "LED Blink", "Toggle onboard blue LEDB (GPIO25) with logical active-LOW handling.", "GPIO", include_str!("../../../examples/blink.s6")),
+    ("easy.s6", "Easy Syntax", "Beginner aliases: Setup, Forever, let, on(), off(), print(), sleep().", "EASY", include_str!("../../../examples/easy.s6")),
+    ("adc.s6", "ADC Voltage", "Read 12-bit analog input on A0/D0, compute mV, and drive LEDB PWM.", "ADC", include_str!("../../../examples/adc.s6")),
+    ("halo.s6", "Halo NeoPixel", "Rotating rainbow on onboard WS2812 (NEOPIX/GPIO12 + NEOPWR/GPIO11).", "PIO", include_str!("../../../examples/halo.s6")),
+    ("halo8.s6", "8-LED Strip", "Drive 8 external WS2812 pixels on D0 with Halo Fog at 35% brightness.", "PIO", include_str!("../../../examples/halo8.s6")),
+    ("thermo.s6", "I2C Thermo", "Read MCP9808-style temperature sensor at 0x18 via Thermo Fog.", "I2C", include_str!("../../../examples/thermo.s6")),
+];
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let h = ((h % 360.0) + 360.0) % 360.0;
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (r + m, g + m, b + m)
+}
+
+fn lights_json(board: &MockBoard) -> Value {
+    let rgb = board.rgb_snapshot();
+    let neo = board.onboard_neo_snapshot();
+    let strip = board.neo_snapshot().map(|(pin, count, bright)| {
+        let pixels: Vec<Value> = board
+            .neo_pixels_snapshot()
+            .into_iter()
+            .map(|px| json!({ "r": px[0], "g": px[1], "b": px[2] }))
+            .collect();
+        json!({
+            "active": true,
+            "pin": pin_short_name(pin),
+            "count": count,
+            "bright": bright,
+            "pixels": pixels,
+        })
+    });
+    json!({
+        "rgb": { "r": rgb[0], "g": rgb[1], "b": rgb[2] },
+        "neo": { "r": neo[0], "g": neo[1], "b": neo[2] },
+        "strip": strip,
+    })
+}
+
+fn apply_light_override(board: &mut MockBoard, light: &Value) {
+    let hue = light.get("hue").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let sat = light.get("sat").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32 / 100.0;
+    let bright = light.get("bright").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32 / 100.0;
+    let (r, g, b) = hsv_to_rgb(hue, sat, bright);
+    let target = light.get("target").and_then(|v| v.as_str()).unwrap_or("rgb");
+    let rgb8 = [
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    ];
+    if target == "pixel" {
+        let index = light.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        board.set_neo_pixel_rgb(index, rgb8);
+    } else if target == "neo" {
+        board.set_onboard_neo_rgb(rgb8);
+    } else {
+        board.set_rgb_percent(r * 100.0, g * 100.0, b * 100.0);
+    }
+}
+
+fn apply_sim_inputs(board: &mut MockBoard, sim: &Value) {
+    if let Some(adc) = sim.get("adc").and_then(|v| v.as_object()) {
+        for (k, v) in adc {
+            if let Some(pin) = s6vm::pin_lookup(&k.to_ascii_lowercase()) {
+                if let Some(raw) = v.as_f64() {
+                    board.set_adc(pin, raw as f32);
+                }
+            }
+        }
+    }
+    if let Some(inputs) = sim.get("inputs").and_then(|v| v.as_object()) {
+        for (k, v) in inputs {
+            if let Some(pin) = s6vm::pin_lookup(&k.to_ascii_lowercase()) {
+                let high = v.as_bool().unwrap_or_else(|| v.as_f64().unwrap_or(0.0) != 0.0);
+                board.set_input(pin, high);
+            }
+        }
+    }
+    if let Some(temp) = sim.get("temp").and_then(|v| v.as_f64()) {
+        board.set_temp(temp as f32);
+    }
+    if let Some(uart) = sim.get("uart").and_then(|v| v.as_str()) {
+        if !uart.is_empty() {
+            board.push_uart_input(uart);
+        }
+    }
+    if let Some(mc) = sim.get("mcp9808").and_then(|v| v.as_object()) {
+        if mc.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let temp_c = mc.get("temp").and_then(|v| v.as_f64()).unwrap_or(25.5);
+            let mut raw = (temp_c * 16.0).round() as i32;
+            let neg = raw < 0;
+            if neg {
+                raw = (raw + 0x2000).clamp(0, 0x1fff);
+            } else {
+                raw = raw.clamp(0, 0x0fff);
+            }
+            let hi = ((raw >> 8) & 0x0f) as u8 | if neg { 0x10 } else { 0x00 };
+            let lo = (raw & 0xff) as u8;
+            board.add_i2c_device(0x18);
+            board.set_reg(0x18, 0x05, hi);
+            board.set_reg(0x18, 0x06, lo);
+        }
+    }
+}
 
 fn set_error(msg: Option<String>) {
     if let Ok(mut g) = LAST_ERROR.lock() {
@@ -133,7 +252,7 @@ fn compile_android(content: &str, name: &str, fog_dir: &str) -> Result<s6f0m::Co
     })
 }
 
-fn run_impl(content: &str, name: &str, fog_dir: &str) -> Value {
+fn run_impl(content: &str, name: &str, fog_dir: &str, opts: &Value) -> Value {
     let compiled = match compile_android(content, name, fog_dir) {
         Ok(c) => c,
         Err(err) => return err,
@@ -142,7 +261,15 @@ fn run_impl(content: &str, name: &str, fog_dir: &str) -> Value {
         Ok(m) => m,
         Err(e) => return json!({ "error": e }),
     };
+    let cycles = opts
+        .get("cycles")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(2)
+        .clamp(1, 1000) as u32;
     let mut board = MockBoard::new(true);
+    if let Some(sim) = opts.get("sim") {
+        apply_sim_inputs(&mut board, sim);
+    }
     let mut vm = match Vm::new(&compiled.module) {
         Ok(v) => v,
         Err(e) => return json!({ "error": e }),
@@ -150,7 +277,7 @@ fn run_impl(content: &str, name: &str, fog_dir: &str) -> Value {
     let mut runtime_error: Option<String> = None;
     let mut error_line = 0u32;
     let init_idx = vm.init_idx;
-    let mut run = |v: &mut Vm, b: &mut MockBoard, idx: u16| -> Result<(), s6vm::S6Error> {
+    let run = |v: &mut Vm, b: &mut MockBoard, idx: u16| -> Result<(), s6vm::S6Error> {
         v.run(b, idx, &[]).map(|_| ())
     };
     if let Err(e) = run(&mut vm, &mut board, init_idx) {
@@ -166,7 +293,7 @@ fn run_impl(content: &str, name: &str, fog_dir: &str) -> Value {
     if runtime_error.is_none() {
         let pool_idx = vm.pool_idx;
         if let Some(pool) = pool_idx {
-            for _ in 0..2 {
+            for _ in 0..cycles {
                 if let Err(e) = run(&mut vm, &mut board, pool) {
                     runtime_error = Some(format!("runtime error in {} at line {}: {}", vm.func_name(e.func), e.line, e.msg));
                     error_line = e.line;
@@ -180,7 +307,11 @@ fn run_impl(content: &str, name: &str, fog_dir: &str) -> Value {
         }
     }
     let log = board.take_output();
+    if let Some(light) = opts.get("light") {
+        apply_light_override(&mut board, light);
+    }
     let (pins, neo_active) = pins_json(&board);
+    let lights = lights_json(&board);
     let module_len = compiled.module.len();
     let vm_ram = std::mem::size_of_val(&vm) + 2048;
     let runtime_bytes = RUNTIME_RP2040.len();
@@ -215,6 +346,7 @@ fn run_impl(content: &str, name: &str, fog_dir: &str) -> Value {
         "vm_functions": s.vm_functions,
         "code_bytes": s.code_bytes,
         "data_bytes": s.data_bytes,
+        "uses": compiled.uses,
     });
     json!({
         "ok": runtime_error.is_none(),
@@ -226,6 +358,7 @@ fn run_impl(content: &str, name: &str, fog_dir: &str) -> Value {
         "globals": module.n_globals,
         "pins": pins,
         "neo_active": neo_active,
+        "lights": lights,
         "memory": mem,
         "stats": stats,
     })
@@ -242,8 +375,94 @@ pub extern "system" fn Java_com_s6f0m_workbench_MainActivity_nativeRun(
     let content = get_string(&mut env, &content);
     let name = get_string(&mut env, &name);
     let fogs = get_string(&mut env, &fogs_dir);
-    let result = run_impl(&content, &name, &fogs);
+    let result = run_impl(&content, &name, &fogs, &Value::Null);
     jstring(&mut env, result.to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_s6f0m_workbench_MainActivity_nativeRunEx(
+    mut env: JNIEnv,
+    _class: JClass,
+    content: JString,
+    name: JString,
+    fogs_dir: JString,
+    opts_json: JString,
+) -> jstring {
+    let content = get_string(&mut env, &content);
+    let name = get_string(&mut env, &name);
+    let fogs = get_string(&mut env, &fogs_dir);
+    let opts_raw = get_string(&mut env, &opts_json);
+    let opts: Value = serde_json::from_str(&opts_raw).unwrap_or(Value::Null);
+    let result = run_impl(&content, &name, &fogs, &opts);
+    jstring(&mut env, result.to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_s6f0m_workbench_MainActivity_nativeListExamples(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let items: Vec<Value> = EXAMPLES
+        .iter()
+        .map(|(file, title, desc, tag, src)| {
+            json!({
+                "file": file,
+                "title": title,
+                "desc": desc,
+                "tag": tag,
+                "content": src,
+            })
+        })
+        .collect();
+    jstring(&mut env, json!({ "examples": items }).to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_s6f0m_workbench_MainActivity_nativeListFogs(
+    mut env: JNIEnv,
+    _class: JClass,
+    fogs_dir: JString,
+) -> jstring {
+    let fogs = get_string(&mut env, &fogs_dir);
+    let dir = ensure_fogs(&fogs);
+    let mut items: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for f in s6f0m::fogdata::BUILTIN_FOGS {
+        seen.insert(f.name.to_ascii_lowercase());
+        items.push(json!({
+            "name": f.name,
+            "desc": f.description,
+            "crafts": f.crafts,
+            "builtin": true,
+            "source": f.source,
+        }));
+    }
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("fog")).unwrap_or(false) {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if seen.insert(stem.to_ascii_lowercase()) {
+                        let src = fs::read_to_string(&path).unwrap_or_default();
+                        let desc = if stem.eq_ignore_ascii_case("Thermo") {
+                            "MCP9808-style I2C temperature sensor helper converted from Arduino C++."
+                        } else {
+                            "Project Fog stored on device."
+                        };
+                        items.push(json!({
+                            "name": stem,
+                            "desc": desc,
+                            "crafts": src.lines().filter(|l| l.trim_start().starts_with("craft ")).count(),
+                            "builtin": false,
+                            "source": src,
+                            "path": path.to_string_lossy(),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    jstring(&mut env, json!({ "fogs": items }).to_string())
 }
 
 #[no_mangle]

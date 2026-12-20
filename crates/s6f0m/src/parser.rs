@@ -104,6 +104,7 @@ impl Parser {
         }
     }
 
+    #[allow(dead_code)]
     fn expect_word(&mut self, word: &str) -> Result<Token, PError> {
         if self.is_word(word) {
             Ok(self.advance())

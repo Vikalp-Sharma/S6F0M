@@ -210,11 +210,11 @@ impl<'a> Module<'a> {
             if arity > nlocals || nlocals as usize > MAX_LOCALS {
                 return Err("invalid function locals or arity");
             }
-            let nend = off as usize + len as usize;
+            let nend = (off as usize).checked_add(len as usize).ok_or("function name outside string data")?;
             if off as usize > data.len() || nend > data.len() {
                 return Err("function name outside string data");
             }
-            let cend = code_off as usize + fn_len as usize;
+            let cend = (code_off as usize).checked_add(fn_len as usize).ok_or("function body outside code area")?;
             if code_off as usize >= code.len() || cend > code.len() {
                 return Err("function body outside code area");
             }
@@ -642,11 +642,14 @@ impl<'a> Vm<'a> {
                             a / b
                         }
                         Opcode::Mod => {
+                            if !a.is_finite() || !b.is_finite() {
+                                return Err(self.fail("remainder requires finite numbers"));
+                            }
                             let bi = b as i32;
                             if bi == 0 {
                                 return Err(self.fail("remainder by zero"));
                             }
-                            ((a as i32) % bi) as f32
+                            ((a as i32).wrapping_rem(bi)) as f32
                         }
                         Opcode::Lt => bool_num(a < b),
                         Opcode::Le => bool_num(a <= b),
@@ -736,10 +739,10 @@ impl<'a> Vm<'a> {
                 Opcode::Index => {
                     let idx_val = self.pop_num()?;
                     let container = self.pop()?;
-                    let idx = idx_val as i32;
-                    if idx < 0 {
-                        return Err(self.fail("index cannot be negative"));
+                    if !idx_val.is_finite() || idx_val < 0.0 || idx_val > i32::MAX as f32 {
+                        return Err(self.fail("index must be a non-negative integer"));
                     }
+                    let idx = idx_val as i32;
                     let out = match container {
                         Value::List(slot) => {
                             let slot = slot as usize;
@@ -845,20 +848,23 @@ impl<'a> Vm<'a> {
     }
 
     fn pin_from(&self, value: f32) -> Result<u8, S6Error> {
-        if value < 0.0 || value > 29.0 || value != (value as i32) as f32 {
+        if !value.is_finite() || value < 0.0 || value > 29.0 || value != (value as i32) as f32 {
             return Err(self.fail("pin number must be 0..29 (use D0..D10)"));
         }
         Ok(value as u8)
     }
 
     fn byte_from(&self, value: f32) -> Result<u8, S6Error> {
-        if !(0.0..=255.0).contains(&value) || value != (value as i32) as f32 {
+        if !value.is_finite() || !(0.0..=255.0).contains(&value) || value != (value as i32) as f32 {
             return Err(self.fail("byte value must be an integer in 0..255"));
         }
         Ok(value as u8)
     }
 
     fn count_from(&self, value: f32, low: i32, high: i32, msg: &'static str) -> Result<i32, S6Error> {
+        if !value.is_finite() {
+            return Err(self.fail(msg));
+        }
         let n = value as i32;
         if value != n as f32 || n < low || n > high {
             return Err(self.fail(msg));
@@ -1044,12 +1050,9 @@ impl<'a> Vm<'a> {
                     _ => return Err(self.fail("uarttext expects text")),
                 };
                 self.sp = base;
+                let len = self.str_bytes(s)?.len();
                 let mut i = 0;
-                loop {
-                    let len = self.str_bytes(s)?.len();
-                    if i >= len {
-                        break;
-                    }
+                while i < len {
                     let byte = self.str_bytes(s)?[i];
                     board.uart_put(byte).map_err(|m| self.fail(m))?;
                     i += 1;

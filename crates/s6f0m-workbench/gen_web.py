@@ -1,84 +1,107 @@
 #!/usr/bin/env python3
-"""Generate self-contained desktop HTML and Android phone HTML from the Stitch designs."""
+"""Generate self-contained S6F0M Workbench v2.1 HTML with all app data embedded."""
 import base64
-import re
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "crates/s6f0m-workbench/web"
-DESIGN = ROOT / "design/stitch/stitch_s6f0m_coding_ide_interface"
-DESKTOP_HTML = DESIGN / "s6f0m_debugger_runner_desktop/code.html"
-PHONE_HTML = DESIGN / "s6f0m_debugger_runner_phone/code.html"
+V2 = WEB / "v2"
 ANDROID_ASSETS = ROOT / "android/assets"
 ANDROID_ASSETS.mkdir(parents=True, exist_ok=True)
 
 emblem64 = (WEB / "emblem.b64").read_text(encoding="utf-8").strip()
 emblem_uri = "data:image/png;base64," + emblem64
-tailwind_js = (WEB / "vendor/tailwind.js").read_text(encoding="utf-8")
-fonts_css = (WEB / "vendor/fonts.css").read_text(encoding="utf-8")
 
-# Inline the woff2 fonts as data URIs so the apps work with no internet.
-font_cache = {}
-def inline_font(match):
-    rel = match.group(1)
-    if rel not in font_cache:
-        path = WEB / "vendor" / rel
-        font_cache[rel] = base64.b64encode(path.read_bytes()).decode("ascii")
-    return "url(data:font/woff2;base64," + font_cache[rel] + ")"
+# Embed ONLY the compact Latin variable fonts (Space Grotesk, Plus Jakarta Sans, JetBrains Mono = ~80 KB raw).
+LATIN_FONTS = [
+    ("JetBrains Mono", "400 700", "tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwg.woff2"),
+    ("Plus Jakarta Sans", "400 700", "LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko20yw.woff2"),
+    ("Space Grotesk", "600 700", "V8mDoQDjQSkFtoMM3T6r8E7mPbF4Cw.woff2"),
+]
 
-fonts_inline = re.sub(r"url\((fonts/[^)]+)\)", inline_font, fonts_css)
+font_rules = []
+for family, weight, filename in LATIN_FONTS:
+    data = base64.b64encode((WEB / "vendor/fonts" / filename).read_bytes()).decode("ascii")
+    font_rules.append(
+        f"@font-face{{font-family:'{family}';font-style:normal;font-weight:{weight};"
+        f"font-display:swap;src:url(data:font/woff2;base64,{data}) format('woff2');}}"
+    )
+fonts_css = "\n".join(font_rules)
 
-def strip_external_font_links(html: str) -> str:
-    # Remove the Google Fonts and Material Symbols <link> tags; they are replaced by inline CSS.
-    html = re.sub(r'\s*<link href="https://fonts\.googleapis\.com/[^"]*"[^>]*>', "", html)
-    html = re.sub(r'\s*<link href="https://fonts\.googleapis\.com/[^"]*"\s*rel="stylesheet">', "", html)
-    return html
+# Integrate ALL examples and Fog libraries directly into the app bundle so nothing
+# depends on external files, network access, or placeholder fallbacks.
+EXAMPLES_META = [
+    ("rgb.s6", "RGB PWM Mix", "Smooth 3-channel active-LOW PWM rainbow on onboard LEDR/LEDG/LEDB.", "PWM"),
+    ("npxlm.s6", "NPXLM Suite", "Onboard NeoPixel + PWM RGB named colours & hue rainbows using Npxlm Fog.", "FOG"),
+    ("blink.s6", "LED Blink", "Toggle onboard blue LEDB (GPIO25) with logical active-LOW handling.", "GPIO"),
+    ("easy.s6", "Easy Syntax", "Beginner aliases: Setup, Forever, let, on(), off(), print(), sleep().", "EASY"),
+    ("adc.s6", "ADC Voltage", "Read 12-bit analog input on A0/D0, compute mV, and drive LEDB PWM.", "ADC"),
+    ("halo.s6", "Halo NeoPixel", "Rotating rainbow on onboard WS2812 (NEOPIX/GPIO12 + NEOPWR/GPIO11).", "PIO"),
+    ("halo8.s6", "8-LED Strip", "Drive 8 external WS2812 pixels on D0 with Halo Fog at 35% brightness.", "PIO"),
+    ("thermo.s6", "I2C Thermo", "Read MCP9808-style temperature sensor at 0x18 via Thermo Fog.", "I2C"),
+]
+examples = []
+for fname, title, desc, tag in EXAMPLES_META:
+    examples.append({
+        "file": fname,
+        "title": title,
+        "desc": desc,
+        "tag": tag,
+        "content": (ROOT / "examples" / fname).read_text(encoding="utf-8"),
+    })
 
-def replace_tailwind(html: str, inline: bool) -> str:
-    tag_re = r'<script src="https://cdn\.tailwindcss\.com\?plugins=forms,container-queries"></script>'
-    if inline:
-        # Escape closing script tags inside the runtime.
-        safe = tailwind_js.replace("</script>", "<\\/script>")
-        return re.sub(tag_re, lambda m: "<script>" + safe + "</script>", html, count=1)
-    safe = tailwind_js.replace("</script>", "<\\/script>")
-    return re.sub(tag_re, lambda m: "<script>" + safe + "</script>", html, count=1)
+FOGS_META = [
+    ("Halo", "Paint a moving rainbow into a NeoPixel strip buffer.", True),
+    ("Beacon", "Small helper around blink; an example Fog for new users.", True),
+    ("Npxlm", "NPXLM converted to S6F0M: named colours and hue rainbows for onboard NeoPixel and PWM RGB.", True),
+    ("Thermo", "MCP9808-style I2C temperature sensor helper converted from Arduino C++.", False),
+]
+fogs = []
+for name, desc, builtin in FOGS_META:
+    src = (ROOT / "fogs" / f"{name}.fog").read_text(encoding="utf-8")
+    crafts = sum(1 for ln in src.splitlines() if ln.lstrip().startswith("craft "))
+    fogs.append({
+        "name": name,
+        "desc": desc,
+        "crafts": crafts,
+        "builtin": builtin,
+        "source": src,
+    })
 
-# ------------------------------------------------------------------ desktop
-html = DESKTOP_HTML.read_text(encoding="utf-8")
-html = replace_tailwind(html, True)
-html = strip_external_font_links(html)
-html = html.replace('src="images/image_1.png"', 'src="' + emblem_uri + '"')
-css = (WEB / "app.css").read_text(encoding="utf-8")
-js = (WEB / "app.js").read_text(encoding="utf-8")
-head_inject = "<style id=\"workbench-fonts\">\n" + fonts_inline + "\n</style>\n<style id=\"workbench-style\">\n" + css + "\n</style>\n"
-if "<title>" not in html:
-    html = html.replace("<head>", "<head>\n<title>S6F0M Workbench · XIAO RP2040</title>", 1)
-html = html.replace("</head>", head_inject + "</head>", 1)
-html = html.replace("</body>", "<script id=\"workbench-app\">\n" + js + "\n</script>\n</body>", 1)
-out = WEB / "index.html"
-out.write_text(html, encoding="utf-8")
-print(f"wrote {out} ({len(html)} bytes)")
+embedded_data = json.dumps(
+    {"version": "0.2.1", "examples": examples, "fogs": fogs},
+    ensure_ascii=False,
+    separators=(",", ":"),
+).replace("</", "<\\/")
 
-# ------------------------------------------------------------------ phone / APK
-phone = PHONE_HTML.read_text(encoding="utf-8")
-phone = replace_tailwind(phone, True)
-phone = strip_external_font_links(phone)
-phone = phone.replace('src="images/image_1.png"', 'src="' + emblem_uri + '"')
-app_css = (WEB / "app.css").read_text(encoding="utf-8")
-phone_css = (WEB / "phone.css").read_text(encoding="utf-8")
-phone_js = (WEB / "phone.js").read_text(encoding="utf-8")
-phone_head = ("<style id=\"workbench-fonts\">\n" + fonts_inline + "\n</style>\n"
-              + "<style id=\"phone-shared\">\n" + app_css + "\n</style>\n"
-              + "<style id=\"phone-style\">\n" + phone_css + "\n</style>\n")
-if "<title>" not in phone:
-    phone = phone.replace("<head>", "<head>\n<title>S6F0M Workbench</title>", 1)
-# Phone markup uses body-level custom CSS in its head before </head>; insert our styles there.
-phone = phone.replace("</head>", phone_head + "</head>", 1)
-phone = phone.replace("</body>", "<script id=\"phone-app\">\n" + phone_js + "\n</script>\n</body>", 1)
-phone_out = ANDROID_ASSETS / "index.html"
-phone_out.write_text(phone, encoding="utf-8")
-print(f"wrote {phone_out} ({len(phone)} bytes)")
-(WEB / "phone.html").write_text(phone, encoding="utf-8")
-default_src = (ROOT / "examples/rgb.s6").read_text(encoding="utf-8") if (ROOT / "examples/rgb.s6").exists() else "State { yell(\"S6F0M\") }\nPool { rest(1000) }\n"
+template = (V2 / "template.html").read_text(encoding="utf-8")
+css = (V2 / "v2.css").read_text(encoding="utf-8")
+js = (V2 / "v2.js").read_text(encoding="utf-8")
+
+# Inject integrated app data right before the app script.
+data_script = f"<script id=\"s6-data\">window.__S6_DATA={embedded_data};</script>\n"
+html = (
+    template
+    .replace("/*__FONTS__*/", fonts_css)
+    .replace("/*__CSS__*/", css)
+    .replace("/*__EMBLEM__*/", emblem_uri)
+    .replace('<script id="s6-app">', data_script + '<script id="s6-app">')
+    .replace("/*__JS__*/", js.replace("</script>", "<\\/script>"))
+)
+
+out_desktop = WEB / "index.html"
+out_desktop.write_text(html, encoding="utf-8")
+print(f"wrote {out_desktop} ({len(html)} bytes)")
+
+out_phone = WEB / "phone.html"
+out_phone.write_text(html, encoding="utf-8")
+print(f"wrote {out_phone} ({len(html)} bytes)")
+
+out_android = ANDROID_ASSETS / "index.html"
+out_android.write_text(html, encoding="utf-8")
+print(f"wrote {out_android} ({len(html)} bytes)")
+
+default_src = (ROOT / "examples/rgb.s6").read_text(encoding="utf-8")
 (ANDROID_ASSETS / "default.s6").write_text(default_src, encoding="utf-8")
-print("wrote", ANDROID_ASSETS / "default.s6")
+print(f"wrote {ANDROID_ASSETS / 'default.s6'}")

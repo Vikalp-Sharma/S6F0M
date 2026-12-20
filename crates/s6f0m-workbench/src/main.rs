@@ -34,6 +34,7 @@ use wry::WebViewBuilder;
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const PHONE_HTML: &str = include_str!("../web/phone.html");
 const DEFAULT_SOURCE: &str = include_str!("../../../examples/rgb.s6");
+const THERMO_FOG: &str = include_str!("../../../fogs/Thermo.fog");
 
 enum HostEvent {
     Reply(u64, String),
@@ -41,12 +42,24 @@ enum HostEvent {
     Key(String),
 }
 
+const EXAMPLES: &[(&str, &str, &str, &str, &str)] = &[
+    ("rgb.s6", "RGB PWM Mix", "Smooth 3-channel active-LOW PWM rainbow on onboard LEDR/LEDG/LEDB.", "PWM", include_str!("../../../examples/rgb.s6")),
+    ("npxlm.s6", "NPXLM Suite", "Onboard NeoPixel + PWM RGB named colours & hue rainbows using Npxlm Fog.", "FOG", include_str!("../../../examples/npxlm.s6")),
+    ("blink.s6", "LED Blink", "Toggle onboard blue LEDB (GPIO25) with logical active-LOW handling.", "GPIO", include_str!("../../../examples/blink.s6")),
+    ("easy.s6", "Easy Syntax", "Beginner aliases: Setup, Forever, let, on(), off(), print(), sleep().", "EASY", include_str!("../../../examples/easy.s6")),
+    ("adc.s6", "ADC Voltage", "Read 12-bit analog input on A0/D0, compute mV, and drive LEDB PWM.", "ADC", include_str!("../../../examples/adc.s6")),
+    ("halo.s6", "Halo NeoPixel", "Rotating rainbow on onboard WS2812 (NEOPIX/GPIO12 + NEOPWR/GPIO11).", "PIO", include_str!("../../../examples/halo.s6")),
+    ("halo8.s6", "8-LED Strip", "Drive 8 external WS2812 pixels on D0 with Halo Fog at 35% brightness.", "PIO", include_str!("../../../examples/halo8.s6")),
+    ("thermo.s6", "I2C Thermo", "Read MCP9808-style temperature sensor at 0x18 via Thermo Fog.", "I2C", include_str!("../../../examples/thermo.s6")),
+];
+
 struct HostState {
     config_dir: PathBuf,
     current_path: Option<PathBuf>,
     current_name: String,
     serial: Option<Box<dyn serialport::SerialPort>>,
     serial_buf: Vec<u8>,
+    serial_last_cr: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -83,10 +96,20 @@ fn instance_socket() -> PathBuf {
     env::temp_dir().join(format!("s6f0m-workbench-{user}.sock"))
 }
 
-fn with_mfbs(name: &str) -> String {
+fn ensure_builtin_project_fogs(dir: &Path) {
+    let fogs = dir.join("fogs");
+    let _ = fs::create_dir_all(&fogs);
+    let thermo = fogs.join("Thermo.fog");
+    if !thermo.exists() {
+        let _ = fs::write(&thermo, THERMO_FOG);
+    }
+}
+
+fn with_s6_ext(name: &str) -> String {
     let trimmed = name.trim();
     let base = if trimmed.is_empty() { "untitled" } else { trimmed };
-    if base.to_ascii_lowercase().ends_with(".mfbs") {
+    let lower = base.to_ascii_lowercase();
+    if lower.ends_with(".mfbs") || lower.ends_with(".s6") {
         base.to_string()
     } else {
         let stem = Path::new(base)
@@ -95,6 +118,10 @@ fn with_mfbs(name: &str) -> String {
             .unwrap_or("untitled");
         format!("{stem}.mfbs")
     }
+}
+
+fn with_mfbs(name: &str) -> String {
+    with_s6_ext(name)
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -139,6 +166,11 @@ fn fog_dirs(base_dir: &Path) -> Vec<PathBuf> {
 fn fog_names() -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    for f in s6f0m::fogdata::BUILTIN_FOGS {
+        if seen.insert(f.name.to_ascii_lowercase()) {
+            names.push(f.name.to_string());
+        }
+    }
     let mut dirs = vec![config_dir().join("fogs")];
     if let Ok(cwd) = env::current_dir() {
         dirs.push(cwd.join("fogs"));
@@ -155,7 +187,7 @@ fn fog_names() -> Vec<String> {
                 let path = entry.path();
                 if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("fog")).unwrap_or(false) {
                     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        if seen.insert(stem.to_string()) {
+                        if seen.insert(stem.to_ascii_lowercase()) {
                             names.push(stem.to_string());
                         }
                     }
@@ -165,6 +197,66 @@ fn fog_names() -> Vec<String> {
     }
     names.sort();
     names
+}
+
+fn cmd_list_examples() -> Value {
+    let items: Vec<Value> = EXAMPLES
+        .iter()
+        .map(|(file, title, desc, tag, src)| {
+            json!({
+                "file": file,
+                "title": title,
+                "desc": desc,
+                "tag": tag,
+                "content": src,
+            })
+        })
+        .collect();
+    json!({ "examples": items })
+}
+
+fn cmd_list_fogs(st: &HostState) -> Value {
+    let mut items: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for f in s6f0m::fogdata::BUILTIN_FOGS {
+        seen.insert(f.name.to_ascii_lowercase());
+        items.push(json!({
+            "name": f.name,
+            "desc": f.description,
+            "crafts": f.crafts,
+            "builtin": true,
+            "source": f.source,
+        }));
+    }
+    let dirs = fog_dirs(&st.config_dir);
+    for dir in dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("fog")).unwrap_or(false) {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if seen.insert(stem.to_ascii_lowercase()) {
+                            let src = fs::read_to_string(&path).unwrap_or_default();
+                            let desc = if stem.eq_ignore_ascii_case("Thermo") {
+                                "MCP9808-style I2C temperature sensor helper converted from Arduino C++."
+                            } else {
+                                "Project Fog loaded from fogs/ directory."
+                            };
+                            items.push(json!({
+                                "name": stem,
+                                "desc": desc,
+                                "crafts": src.lines().filter(|l| l.trim_start().starts_with("craft ")).count(),
+                                "builtin": false,
+                                "source": src,
+                                "path": path.to_string_lossy(),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    json!({ "fogs": items })
 }
 
 fn write_saved_state(st: &HostState) -> Result<(), String> {
@@ -188,14 +280,9 @@ fn save_last_content(st: &HostState, content: &str) -> Result<(), String> {
 // Compile and simulate
 // ---------------------------------------------------------------------------
 
-fn compile_for(st: &HostState, content: &str, name: &str) -> Result<Compiled, Value> {
-    let base_dir = st
-        .current_path
-        .as_ref()
-        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
-        .unwrap_or_else(|| st.config_dir.clone());
-    let dirs = fog_dirs(&base_dir);
-    compile_source(content, Some(name), &base_dir, &dirs).map_err(|diags| {
+fn compile_in_dir(content: &str, name: &str, base_dir: &Path) -> Result<Compiled, Value> {
+    let dirs = fog_dirs(base_dir);
+    compile_source(content, Some(name), base_dir, &dirs).map_err(|diags| {
         let errors: Vec<Value> = diags
             .iter()
             .map(|d| {
@@ -209,6 +296,15 @@ fn compile_for(st: &HostState, content: &str, name: &str) -> Result<Compiled, Va
             .collect();
         json!({ "errors": errors })
     })
+}
+
+fn compile_for(st: &HostState, content: &str, name: &str) -> Result<Compiled, Value> {
+    let base_dir = st
+        .current_path
+        .as_ref()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| st.config_dir.clone());
+    compile_in_dir(content, name, &base_dir)
 }
 
 fn pin_short_name(pin: u8) -> String {
@@ -343,6 +439,51 @@ fn apply_light_override(board: &mut MockBoard, light: &Value) {
     }
 }
 
+fn apply_sim_inputs(board: &mut MockBoard, sim: &Value) {
+    if let Some(adc) = sim.get("adc").and_then(|v| v.as_object()) {
+        for (k, v) in adc {
+            if let Some(pin) = s6vm::pin_lookup(&k.to_ascii_lowercase()) {
+                if let Some(raw) = v.as_f64() {
+                    board.set_adc(pin, raw as f32);
+                }
+            }
+        }
+    }
+    if let Some(inputs) = sim.get("inputs").and_then(|v| v.as_object()) {
+        for (k, v) in inputs {
+            if let Some(pin) = s6vm::pin_lookup(&k.to_ascii_lowercase()) {
+                let high = v.as_bool().unwrap_or_else(|| v.as_f64().unwrap_or(0.0) != 0.0);
+                board.set_input(pin, high);
+            }
+        }
+    }
+    if let Some(temp) = sim.get("temp").and_then(|v| v.as_f64()) {
+        board.set_temp(temp as f32);
+    }
+    if let Some(uart) = sim.get("uart").and_then(|v| v.as_str()) {
+        if !uart.is_empty() {
+            board.push_uart_input(uart);
+        }
+    }
+    if let Some(mc) = sim.get("mcp9808").and_then(|v| v.as_object()) {
+        if mc.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let temp_c = mc.get("temp").and_then(|v| v.as_f64()).unwrap_or(25.5);
+            let mut raw = (temp_c * 16.0).round() as i32;
+            let neg = raw < 0;
+            if neg {
+                raw = (raw + 0x2000).clamp(0, 0x1fff);
+            } else {
+                raw = raw.clamp(0, 0x0fff);
+            }
+            let hi = ((raw >> 8) & 0x0f) as u8 | if neg { 0x10 } else { 0x00 };
+            let lo = (raw & 0xff) as u8;
+            board.add_i2c_device(0x18);
+            board.set_reg(0x18, 0x05, hi);
+            board.set_reg(0x18, 0x06, lo);
+        }
+    }
+}
+
 fn cmd_run(st: &HostState, data: &Value) -> Value {
     let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("untitled.mfbs");
@@ -361,6 +502,9 @@ fn cmd_run(st: &HostState, data: &Value) -> Value {
         Err(e) => return json!({ "error": e }),
     };
     let mut board = MockBoard::new(true);
+    if let Some(sim) = data.get("sim") {
+        apply_sim_inputs(&mut board, sim);
+    }
     let mut vm = match Vm::new(&compiled.module) {
         Ok(v) => v,
         Err(e) => return json!({ "error": e }),
@@ -438,6 +582,7 @@ fn cmd_run(st: &HostState, data: &Value) -> Value {
         "vm_functions": s.vm_functions,
         "code_bytes": s.code_bytes,
         "data_bytes": s.data_bytes,
+        "uses": compiled.uses,
     });
     json!({
         "ok": runtime_error.is_none(),
@@ -466,6 +611,7 @@ struct UsbDevice {
     product: String,
     manufacturer: String,
     port: Option<String>,
+    sysfs_path: Option<PathBuf>,
 }
 
 fn vid_pid_from_hex(s: &str) -> String {
@@ -473,9 +619,8 @@ fn vid_pid_from_hex(s: &str) -> String {
     format!("0x{:0>4}", clean.to_ascii_lowercase())
 }
 
-fn is_xiao(vid_raw: &str, pid_raw: &str, product: &str, manufacturer: &str) -> bool {
+fn is_xiao(vid_raw: &str, _pid_raw: &str, product: &str, manufacturer: &str) -> bool {
     let vid = vid_raw.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase();
-    let _ = pid_raw;
     let text = format!("{} {}", product, manufacturer).to_ascii_lowercase();
     matches!(vid.as_str(), "2e8a" | "2886")
         || text.contains("xiao")
@@ -502,6 +647,7 @@ fn scan_ttys() -> Vec<UsbDevice> {
         let mut pid = None;
         let mut product = String::new();
         let mut manufacturer = String::new();
+        let mut sysfs_path = None;
         for _ in 0..6 {
             let Some(dir) = cur.clone() else { break };
             if vid.is_none() {
@@ -510,6 +656,7 @@ fn scan_ttys() -> Vec<UsbDevice> {
                     pid = read_trim(&dir.join("idProduct"));
                     product = read_trim(&dir.join("product")).unwrap_or_default();
                     manufacturer = read_trim(&dir.join("manufacturer")).unwrap_or_default();
+                    sysfs_path = Some(dir);
                     break;
                 }
             }
@@ -522,6 +669,7 @@ fn scan_ttys() -> Vec<UsbDevice> {
                 product,
                 manufacturer,
                 port: Some(dev_path),
+                sysfs_path,
             });
         }
     }
@@ -532,6 +680,7 @@ fn scan_ttys() -> Vec<UsbDevice> {
 fn scan_usb() -> Vec<UsbDevice> {
     let mut usb: Vec<UsbDevice> = Vec::new();
     let ttys = scan_ttys();
+    let mut matched_ttys: HashSet<String> = HashSet::new();
     if let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -544,18 +693,27 @@ fn scan_usb() -> Vec<UsbDevice> {
             };
             let vid = vid_pid_from_hex(&vid);
             let pid = vid_pid_from_hex(&pid);
+            let canon = fs::canonicalize(&dir).ok();
             let product = read_trim(&dir.join("product")).unwrap_or_else(|| "USB device".to_string());
             let manufacturer = read_trim(&dir.join("manufacturer")).unwrap_or_default();
             let port = ttys
                 .iter()
-                .find(|t| t.vid == vid && t.pid == pid)
+                .find(|t| {
+                    let same_sys = canon.is_some() && t.sysfs_path == canon;
+                    same_sys
+                        || (canon.is_none() && t.vid == vid && t.pid == pid && t.port.as_deref().map(|p| !matched_ttys.contains(p)).unwrap_or(false))
+                })
                 .and_then(|t| t.port.clone());
-            usb.push(UsbDevice { vid, pid, product, manufacturer, port });
+            if let Some(ref p) = port {
+                matched_ttys.insert(p.clone());
+            }
+            usb.push(UsbDevice { vid, pid, product, manufacturer, port, sysfs_path: canon });
         }
     }
-    // Include serial ports whose USB parent was not found in the bus scan.
+    // Include serial ports not yet paired to a USB device node.
     for t in ttys {
-        if !usb.iter().any(|u| u.vid == t.vid && u.pid == t.pid) {
+        let already = t.port.as_deref().map(|p| matched_ttys.contains(p)).unwrap_or(false);
+        if !already {
             usb.push(t);
         }
     }
@@ -607,19 +765,45 @@ fn ensure_rpi_mount() -> Option<PathBuf> {
     mount_rpi()
 }
 
-fn flash_uf2_file(file: &Path) -> Value {
-    let Some(mount) = ensure_rpi_mount() else {
-        return json!({ "error": "RPI-RP2 drive not found. Hold BOOT while plugging USB, wait for the drive, then try again." });
-    };
+/// Copy a UF2 to the BOOTSEL drive. Right after BOOTSEL the fresh FAT mount is
+/// sometimes still read-only for a moment, so retry for a few seconds and
+/// re-check the mount point each time.
+fn copy_uf2_to_rpi(file: &Path) -> Result<(u64, PathBuf, PathBuf), String> {
     let name = file_name_of(file);
-    let dest = mount.join(&name);
-    match fs::copy(file, &dest) {
-        Ok(bytes) => json!({
+    let mut last = "RPI-RP2 drive not found".to_string();
+    let mut mount: Option<PathBuf> = None;
+    for attempt in 0..32 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if mount.is_none() || !mount.as_ref().map(|m| m.exists()).unwrap_or(false) {
+            mount = ensure_rpi_mount();
+        }
+        let Some(m) = &mount else {
+            last = "RPI-RP2 drive did not appear".to_string();
+            continue;
+        };
+        let dest = m.join(&name);
+        match fs::copy(file, &dest) {
+            Ok(bytes) => return Ok((bytes, m.clone(), dest)),
+            Err(e) => {
+                last = format!("copy failed: {e}");
+                // Force a fresh mount lookup next round.
+                mount = None;
+            }
+        }
+    }
+    Err(last)
+}
+
+fn flash_uf2_file(file: &Path) -> Value {
+    match copy_uf2_to_rpi(file) {
+        Ok((bytes, mount, _dest)) => json!({
             "file": file.to_string_lossy(),
             "mount": mount.to_string_lossy(),
             "bytes": bytes,
         }),
-        Err(e) => json!({ "error": format!("copy failed: {e}") }),
+        Err(e) => json!({ "error": format!("{e}. Hold BOOT while plugging USB, wait for the drive, then try again.") }),
     }
 }
 
@@ -695,6 +879,7 @@ fn cmd_serial_connect(st: &mut HostState, data: &Value) -> Value {
     let _ = port.write_data_terminal_ready(true);
     st.serial = Some(port);
     st.serial_buf.clear();
+    st.serial_last_cr = false;
     json!({ "ok": true, "path": path, "baud": baud })
 }
 
@@ -707,34 +892,51 @@ fn cmd_serial_poll(st: &mut HostState) -> Value {
     match port.read(&mut buf) {
         Ok(n) if n > 0 => st.serial_buf.extend_from_slice(&buf[..n]),
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::WouldBlock
+                    | std::io::ErrorKind::Interrupted
+            ) => {}
         Err(_) => closed = true,
     }
     let mut lines: Vec<String> = Vec::new();
-    loop {
-        if let Some(pos) = st.serial_buf.iter().position(|&b| b == b'\n' || b == b'\r') {
-            let mut line: Vec<u8> = st.serial_buf.drain(..=pos).collect();
-            line.pop();
-            // Collapse CRLF: drop a following LF after CR.
-            if pos > 0 || st.serial_buf.first() == Some(&b'\n') {
-                if st.serial_buf.first() == Some(&b'\n') {
-                    st.serial_buf.remove(0);
-                }
-            }
-            if !line.is_empty() {
-                lines.push(String::from_utf8_lossy(&line).to_string());
-            }
-        } else {
-            break;
+    let mut drained = 0usize;
+    let mut i = 0usize;
+    while i < st.serial_buf.len() {
+        let b = st.serial_buf[i];
+        if st.serial_last_cr && b == b'\n' {
+            st.serial_last_cr = false;
+            drained = i + 1;
+            i += 1;
+            continue;
         }
+        st.serial_last_cr = false;
+        if b == b'\r' || b == b'\n' {
+            let line = &st.serial_buf[drained..i];
+            if !line.is_empty() {
+                lines.push(String::from_utf8_lossy(line).to_string());
+            }
+            if b == b'\r' {
+                st.serial_last_cr = true;
+            }
+            drained = i + 1;
+        }
+        i += 1;
+    }
+    if drained > 0 {
+        st.serial_buf.drain(..drained);
     }
     if st.serial_buf.len() > 4096 {
         lines.push(String::from_utf8_lossy(&st.serial_buf).to_string());
         st.serial_buf.clear();
+        st.serial_last_cr = false;
     }
-    if closed || lines.iter().any(|l| l.contains("disconnected")) {
-        // Keep the port until the user disconnects; read timeouts are normal.
-        closed = false;
+    if closed {
+        st.serial = None;
+        st.serial_buf.clear();
+        st.serial_last_cr = false;
     }
     json!({ "connected": !closed, "lines": lines })
 }
@@ -753,7 +955,52 @@ fn cmd_serial_write(st: &mut HostState, data: &Value) -> Value {
 fn cmd_serial_disconnect(st: &mut HostState) -> Value {
     st.serial = None;
     st.serial_buf.clear();
+    st.serial_last_cr = false;
     json!({ "ok": true })
+}
+
+fn bootsel_active() -> bool {
+    mount_rpi().is_some()
+        || Path::new("/dev/disk/by-label/RPI-RP2").exists()
+        || board_lists()
+            .0
+            .iter()
+            .any(|d| d.get("kind").and_then(|k| k.as_str()) == Some("bootsel"))
+}
+
+/// Send a 1200-baud touch and wait for BOOTSEL. A board that just rebooted can
+/// miss the first touch while its USB stack is still starting, so retry.
+fn send_touch_wait(path: &str, per_try_ms: u64) -> (Result<(), String>, bool) {
+    let mut touched = false;
+    let mut first_err: Option<String> = None;
+    for _ in 0..3 {
+        if bootsel_active() {
+            return (Ok(()), true);
+        }
+        match serialport::new(path, 1200).timeout(Duration::from_millis(150)).open() {
+            Ok(port) => {
+                drop(port);
+                touched = true;
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e.to_string());
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        while started.elapsed().as_millis() < per_try_ms as u128 {
+            if bootsel_active() {
+                return (Ok(()), true);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if touched {
+        (Ok(()), false)
+    } else {
+        (Err(first_err.unwrap_or_else(|| "serial open failed".to_string())), false)
+    }
 }
 
 fn cmd_wipe(_st: &mut HostState, data: &Value) -> Value {
@@ -766,14 +1013,11 @@ fn cmd_wipe(_st: &mut HostState, data: &Value) -> Value {
     if path.is_empty() {
         return json!({ "ok": false, "message": "No XIAO serial port found. Hold BOOT while plugging USB, then use Copy UF2 to RPI-RP2." });
     }
-    match serialport::new(&path, 1200).timeout(Duration::from_millis(100)).open() {
-        Ok(port) => {
-            drop(port);
-            std::thread::sleep(Duration::from_millis(700));
-            let xiao = board_lists().0;
-            let boot = xiao.iter().any(|v| v.get("kind").and_then(|k| k.as_str()) == Some("bootsel"));
-            let mount = mount_rpi().is_some() || ensure_rpi_mount().is_some();
-            if boot || mount {
+    let (res, boot) = send_touch_wait(&path, 1000);
+    match res {
+        Ok(()) => {
+            let _ = ensure_rpi_mount();
+            if boot || bootsel_active() {
                 json!({ "ok": true, "message": format!("1200-baud touch sent to {path}. BOOTSEL is active. Use Copy UF2 to RPI-RP2 to erase and flash.") })
             } else {
                 json!({ "ok": true, "message": format!("1200-baud touch sent to {path}. If the board does not enter BOOTSEL, hold BOOT while plugging USB. Then use Copy UF2 to RPI-RP2.") })
@@ -843,7 +1087,7 @@ fn cmd_save(st: &mut HostState, data: &Value) -> Value {
     let target: PathBuf = if save_as || st.current_path.is_none() {
         let Some(p) = rfd::FileDialog::new()
             .set_title(if save_as { "Save S6F0M file as" } else { "Save S6F0M file" })
-            .add_filter("S6F0M (.mfbs)", &["mfbs"])
+            .add_filter("S6F0M (.mfbs, .s6)", &["mfbs", "s6"])
             .set_file_name(with_mfbs(&st.current_name))
             .save_file()
         else {
@@ -851,10 +1095,15 @@ fn cmd_save(st: &mut HostState, data: &Value) -> Value {
         };
         if p.extension().is_none() {
             p.with_extension("mfbs")
-        } else if save_as && !p.to_string_lossy().to_ascii_lowercase().ends_with(".mfbs") {
-            p.with_extension("mfbs")
         } else {
-            p
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if ext == "mfbs" || ext == "s6" {
+                p
+            } else if save_as {
+                p.with_extension("mfbs")
+            } else {
+                p
+            }
         }
     } else {
         st.current_path.clone().unwrap()
@@ -924,13 +1173,13 @@ fn cmd_convert(data: &Value) -> Value {
     }
 }
 
-fn cmd_save_fog(data: &Value) -> Value {
+fn cmd_save_fog(st: &HostState, data: &Value) -> Value {
     let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let source = data.get("source").and_then(|v| v.as_str()).unwrap_or("");
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return json!({ "error": "Fog name must be one word (letters, digits, underscore)" });
     }
-    let dir = env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join("fogs");
+    let dir = st.config_dir.join("fogs");
     if let Err(e) = fs::create_dir_all(&dir) {
         return json!({ "error": format!("cannot create {}: {e}", dir.display()) });
     }
@@ -982,10 +1231,10 @@ fn cmd_build(st: &HostState, data: &Value) -> Value {
 
 /// Build a UF2, send a 1200-baud touch to the XIAO, wait for RPI-RP2 and copy
 /// the image. This is the same flow as Arduino IDE / picotool upload.
-fn cmd_flash(st: &mut HostState, data: &Value) -> Value {
+fn cmd_flash(base_dir: &Path, config_dir: &Path, data: &Value) -> Value {
     let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("untitled.mfbs");
-    let compiled = match compile_for(st, content, name) {
+    let compiled = match compile_in_dir(content, name, base_dir) {
         Ok(c) => c,
         Err(err) => return err,
     };
@@ -994,16 +1243,13 @@ fn cmd_flash(st: &mut HostState, data: &Value) -> Value {
         Err(e) => return json!({ "error": e }),
     };
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("program");
-    let dir = st.config_dir.join("flash");
+    let dir = config_dir.join("flash");
     let _ = fs::create_dir_all(&dir);
     let file = dir.join(format!("{stem}.uf2"));
     if let Err(e) = fs::write(&file, &uf2) {
         return json!({ "error": format!("cannot write {}: {e}", file.display()) });
     }
     let built = file.to_string_lossy().to_string();
-    // Release the serial monitor so the 1200-baud touch can open the port.
-    st.serial = None;
-    st.serial_buf.clear();
 
     let (xiao, _) = board_lists();
     let cdc_path = xiao
@@ -1013,38 +1259,27 @@ fn cmd_flash(st: &mut HostState, data: &Value) -> Value {
         .map(|s| s.to_string());
     let mut touched: Option<String> = None;
 
-    if mount_rpi().is_none() && ensure_rpi_mount().is_none() {
+    if ensure_rpi_mount().is_none() {
         if let Some(path) = &cdc_path {
-            match serialport::new(path, 1200).timeout(Duration::from_millis(100)).open() {
-                Ok(port) => {
-                    drop(port);
-                    touched = Some(path.clone());
-                }
+            let (res, _boot) = send_touch_wait(path, 1500);
+            match res {
+                Ok(()) => touched = Some(path.clone()),
                 Err(e) => {
                     return json!({ "ok": false, "flashed": false, "built": built, "error": format!("cannot open {path} at 1200 baud: {e}. Close Serial Monitor and try again.") });
                 }
             }
-            let started = std::time::Instant::now();
-            while started.elapsed().as_millis() < 8000 {
-                if mount_rpi().is_some()
-                    || Path::new("/dev/disk/by-label/RPI-RP2").exists()
-                    || board_lists().0.iter().any(|d| d.get("kind").and_then(|k| k.as_str()) == Some("bootsel"))
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(150));
-            }
         }
     }
     let mut mount = None;
-    for _ in 0..20 {
-        if let Some(m) = ensure_rpi_mount() {
+    for attempt in 0..40 {
+        let found = if attempt % 4 == 0 { ensure_rpi_mount() } else { mount_rpi() };
+        if let Some(m) = found {
             mount = Some(m);
             break;
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(250));
     }
-    let Some(mount) = mount else {
+    let Some(_mount) = mount else {
         let msg = if cdc_path.is_some() || touched.is_some() {
             "RPI-RP2 drive did not appear. The board may need a manual BOOT press: unplug, hold BOOT, plug USB, then click Flash & Run."
         } else {
@@ -1052,9 +1287,8 @@ fn cmd_flash(st: &mut HostState, data: &Value) -> Value {
         };
         return json!({ "ok": false, "flashed": false, "built": built, "touched": touched, "error": msg });
     };
-    let dest = mount.join(file.file_name().unwrap_or_default());
-    match fs::copy(&file, &dest) {
-        Ok(bytes) => json!({
+    match copy_uf2_to_rpi(&file) {
+        Ok((bytes, mount, dest)) => json!({
             "ok": true,
             "flashed": true,
             "built": built,
@@ -1064,7 +1298,7 @@ fn cmd_flash(st: &mut HostState, data: &Value) -> Value {
             "bytes": bytes,
             "message": "BOOTSEL via 1200-baud touch. UF2 copied; the XIAO reboots into the new S6F0M program.",
         }),
-        Err(e) => json!({ "ok": false, "flashed": false, "built": built, "error": format!("copy failed: {e}") }),
+        Err(e) => json!({ "ok": false, "flashed": false, "built": built, "touched": touched, "error": e }),
     }
 }
 
@@ -1072,7 +1306,88 @@ fn cmd_flash(st: &mut HostState, data: &Value) -> Value {
 // IPC dispatcher
 // ---------------------------------------------------------------------------
 
+fn xiao_cdc_path() -> Option<String> {
+    let (xiao, _) = board_lists();
+    xiao.iter()
+        .find(|d| d.get("kind").and_then(|k| k.as_str()) == Some("cdc"))
+        .and_then(|d| d.get("path").and_then(|p| p.as_str()))
+        .map(|s| s.to_string())
+}
+
+/// Send one short command line to the XIAO USB CDC port (115200 8N1).
+/// Reuses `st.serial` when already open so Serial Monitor and live LEDs never collide.
+fn write_cdc_line(st: &mut HostState, line: &str) -> Result<String, String> {
+    if let Some(port) = st.serial.as_mut() {
+        let name = port.name().unwrap_or_else(|| "serial".to_string());
+        port.write_all(line.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
+        let _ = port.flush();
+        return Ok(name);
+    }
+    let path = xiao_cdc_path().ok_or_else(|| "No XIAO CDC serial port found".to_string())?;
+    let mut port = serialport::new(&path, 115_200)
+        .timeout(Duration::from_millis(120))
+        .open()
+        .map_err(|e| format!("cannot open {path}: {e}"))?;
+    port.write_all(line.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
+    let _ = port.flush();
+    Ok(path)
+}
+
+fn cmd_light_live(st: &mut HostState, data: &Value) -> Value {
+    let target = if data.get("target").and_then(|v| v.as_str()) == Some("neo") { "neo" } else { "rgb" };
+    let channel = |k: &str| data.get(k).and_then(|v| v.as_u64()).unwrap_or(0).min(255);
+    let line = format!("@s6 light {target} {} {} {}\n", channel("r"), channel("g"), channel("b"));
+    match write_cdc_line(st, &line) {
+        Ok(path) => json!({ "ok": true, "live": true, "path": path }),
+        Err(e) => json!({ "ok": false, "live": false, "error": e }),
+    }
+}
+
+fn cmd_light_resume(st: &mut HostState) -> Value {
+    match write_cdc_line(st, "@s6 run\n") {
+        Ok(path) => json!({ "ok": true, "resumed": true, "path": path }),
+        Err(e) => json!({ "ok": false, "resumed": false, "error": e }),
+    }
+}
+
+fn cmd_light_info(st: &mut HostState) -> Value {
+    match write_cdc_line(st, "@s6 info\n") {
+        Ok(path) => json!({ "ok": true, "path": path }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
 fn handle_command(state: &Arc<Mutex<HostState>>, cmd: &str, data: &Value) -> Value {
+    // Flash builds and copies a UF2 for several seconds. Do not hold the state
+    // mutex while doing it, so serial polls and the UI stay responsive.
+    if cmd == "flash" {
+        let (base_dir, config_dir) = match state.lock() {
+            Ok(mut guard) => {
+                guard.serial = None;
+                guard.serial_buf.clear();
+                guard.serial_last_cr = false;
+                let base = guard
+                    .current_path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+                    .unwrap_or_else(|| guard.config_dir.clone());
+                (base, guard.config_dir.clone())
+            }
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                guard.serial = None;
+                guard.serial_buf.clear();
+                guard.serial_last_cr = false;
+                let base = guard
+                    .current_path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+                    .unwrap_or_else(|| guard.config_dir.clone());
+                (base, guard.config_dir.clone())
+            }
+        };
+        return cmd_flash(&base_dir, &config_dir, data);
+    }
     let mut st = match state.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -1089,10 +1404,14 @@ fn handle_command(state: &Arc<Mutex<HostState>>, cmd: &str, data: &Value) -> Val
         "save" => cmd_save(&mut st, data),
         "save_logs" => cmd_save_logs(data),
         "convert" => cmd_convert(data),
-        "save_fog" => cmd_save_fog(data),
+        "save_fog" => cmd_save_fog(&st, data),
+        "list_examples" => cmd_list_examples(),
+        "list_fogs" => cmd_list_fogs(&st),
         "build" => cmd_build(&st, data),
-        "flash" => cmd_flash(&mut st, data),
         "run" => cmd_run(&st, data),
+        "light_live" => cmd_light_live(&mut st, data),
+        "light_resume" => cmd_light_resume(&mut st),
+        "light_info" => cmd_light_info(&mut st),
         "serial_connect" => cmd_serial_connect(&mut st, data),
         "serial_poll" => cmd_serial_poll(&mut st),
         "serial_write" => cmd_serial_write(&mut st, data),
@@ -1109,13 +1428,38 @@ fn handle_command(state: &Arc<Mutex<HostState>>, cmd: &str, data: &Value) -> Val
 fn self_test() -> i32 {
     let dir = env::temp_dir().join(format!("s6f0m-selftest-{}", std::process::id()));
     let _ = fs::create_dir_all(&dir);
+    ensure_builtin_project_fogs(&dir);
     let st = HostState {
         config_dir: dir.clone(),
         current_path: None,
         current_name: "rgb.mfbs".to_string(),
         serial: None,
         serial_buf: Vec::new(),
+        serial_last_cr: false,
     };
+    let mut all_ok = true;
+    for (file, _, _, _, src) in EXAMPLES {
+        let sim = if *file == "thermo.s6" {
+            json!({ "mcp9808": { "enabled": true, "temp": 25.5 } })
+        } else if *file == "adc.s6" {
+            json!({ "adc": { "D0": 2048 } })
+        } else {
+            json!({})
+        };
+        let r = cmd_run(&st, &json!({ "content": src, "name": file, "cycles": 1, "sim": sim }));
+        let ex_ok = r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !ex_ok {
+            eprintln!("self-test example failed: {file}: {r}");
+            all_ok = false;
+        }
+        if *file == "thermo.s6" {
+            let log = r.get("log").and_then(|v| v.as_str()).unwrap_or("");
+            if !log.contains("25.5") {
+                eprintln!("self-test thermo.s6 did not print 25.5: {log}");
+                all_ok = false;
+            }
+        }
+    }
     let run = cmd_run(&st, &json!({ "content": DEFAULT_SOURCE, "name": "rgb.mfbs", "cycles": 2 }));
     let ok = run.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
     let log = run.get("log").and_then(|v| v.as_str()).unwrap_or("");
@@ -1131,9 +1475,9 @@ fn self_test() -> i32 {
     let compiled = compile_for(&st, DEFAULT_SOURCE, "rgb.mfbs");
     let uf2 = compiled.ok().and_then(|c| build_firmware(&c.module).ok()).map(|u| u.len()).unwrap_or(0);
     let css = INDEX_HTML.len();
-    println!("self-test: run_ok={ok} log_lines={} pins={pins} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} lights_ok={lights_ok} desktop_html_bytes={css}", log.lines().count());
+    println!("self-test: run_ok={ok} examples_ok={all_ok} examples={} log_lines={} pins={pins} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} lights_ok={lights_ok} desktop_html_bytes={css}", EXAMPLES.len(), log.lines().count());
     let _ = fs::remove_dir_all(&dir);
-    if ok && total > 0 && pins > 0 && uf2 > 0 && lights_ok { 0 } else { 1 }
+    if ok && all_ok && total > 0 && pins > 0 && uf2 > 0 && lights_ok { 0 } else { 1 }
 }
 
 #[cfg(target_os = "linux")]
@@ -1207,6 +1551,7 @@ fn main() {
             current_name: "touch".to_string(),
             serial: None,
             serial_buf: Vec::new(),
+            serial_last_cr: false,
         };
         let out = cmd_wipe(&mut st, &json!({ "path": path }));
         println!("{out}");
@@ -1224,6 +1569,7 @@ fn main() {
             current_name: "serial".to_string(),
             serial: None,
             serial_buf: Vec::new(),
+            serial_last_cr: false,
         };
         let c = cmd_serial_connect(&mut st, &json!({ "path": port, "baud": 115200 }));
         println!("serial_connect: {c}");
@@ -1290,6 +1636,7 @@ fn main() {
 
     let config = config_dir();
     let _ = fs::create_dir_all(&config);
+    ensure_builtin_project_fogs(&config);
 
     // Load the last edited code automatically.
     let mut saved_name = "rgb.mfbs".to_string();
@@ -1316,6 +1663,7 @@ fn main() {
         current_name: saved_name.clone(),
         serial: None,
         serial_buf: Vec::new(),
+        serial_last_cr: false,
     }));
 
     let boot = json!({
@@ -1327,29 +1675,34 @@ fn main() {
     });
     let mut init_script = format!("window.__BOOT = {};", boot);
     if let Ok(tab) = std::env::var("S6F0M_TAB") {
-        if matches!(tab.as_str(), "memory" | "stats" | "lights" | "xmao") {
+        if matches!(tab.as_str(), "memory" | "stats" | "lights" | "xmao" | "sim") {
             init_script.push_str(&format!("\nwindow.__BOOT.tab = {tab:?};"));
         }
     }
     // Development helper: load the phone UI in a narrow window with a mock host.
-    let phone_mock = r#"window.S6Host = { postMessage: function (raw) {
-        var req = JSON.parse(raw); var d = req.data || {};
-        function reply(o) { setTimeout(function () { window.__hostReply(req.id, o); }, 10); }
-        if (req.cmd === 'boot') { reply({ content: window.__PREVIEW_SRC || '', name: 'rgb.mfbs', path: null, version: '0.1.0', fogs: ['Thermo'] }); }
-        else if (req.cmd === 'list_boards') { reply({ xiao: [], all: [] }); }
-        else if (req.cmd === 'autosave') { reply({ ok: true }); }
-        else if (req.cmd === 'run') { reply({ log: 'S6F0M tint: onboard RGB PWM\ntint 50 50 50', cycles: 2, error_line: 0, module_bytes: 440, neo_active: false, lights: { rgb: { r: 50, g: 50, b: 50 }, neo: { r: 0, g: 0, b: 0 }, strip: null },
-            stats: { total_functions: 62, budget: 200, api_functions: 60, fog_functions_used: 0, program_crafts: 0, entries: 2, vm_functions: 50, globals: 0, code_bytes: 420, data_bytes: 61 },
-            memory: { ram_used_kb: 11.8, ram_total_kb: 264, flash_used_kb: 78.4, flash_total_kb: 2048, rows: [
-              { region: 'SRAM', range: '0x20000000..0x20042000', used: '11.8 KB / 264 KB', accent: 'ice' },
-              { region: 'Flash ROM', range: '0x10000000..0x10200000', used: '78.4 KB / 2048 KB' },
-              { region: 'Runtime image', range: '0x10000000..0x10020000', used: '35.3 KB / 128 KB slot' },
-              { region: 'Program module', range: '0x10020000..0x100201B8', used: '0.43 KB · 420 B code+data' },
-              { region: 'BootROM', range: '0x00000000..0x00004000', used: '16 KB (Read-Only)' }
-            ] },
-            pins: [ { name: 'LEDR', dir: 'PWM · OUT', value: '50%', activity: 'PWM glow' }, { name: 'LEDG', dir: 'PWM · OUT', value: '50%', activity: 'PWM glow' }, { name: 'LEDB', dir: 'PWM · OUT', value: '50%', activity: 'PWM glow' } ] }); }
-        else { reply({}); }
-    } };"#;
+    let phone_mock = format!(
+        r#"window.S6Host = {{ postMessage: function (raw) {{
+        var req = JSON.parse(raw); var d = req.data || {{}};
+        function reply(o) {{ setTimeout(function () {{ window.__hostReply(req.id, o); }}, 10); }}
+        if (req.cmd === 'boot') {{ reply({{ content: window.__PREVIEW_SRC || '', name: 'rgb.mfbs', path: null, version: '0.2.0', fogs: ['Beacon', 'Halo', 'Npxlm', 'Thermo'] }}); }}
+        else if (req.cmd === 'list_boards') {{ reply({{ xiao: [], all: [] }}); }}
+        else if (req.cmd === 'autosave') {{ reply({{ ok: true }}); }}
+        else if (req.cmd === 'run') {{ reply({{ ok: true, log: 'S6F0M tint: onboard RGB PWM\ntint 50 50 50', cycles: 2, error_line: 0, module_bytes: 348, neo_active: false, lights: {{ rgb: {{ r: 50, g: 50, b: 50 }}, neo: {{ r: 0, g: 0, b: 0 }}, strip: null }},
+            stats: {{ total_functions: 62, budget: 200, api_functions: 60, fog_functions_used: 0, program_crafts: 0, entries: 2, vm_functions: 3, globals: 0, code_bytes: 287, data_bytes: 61 }},
+            memory: {{ ram_used_kb: 11.8, ram_total_kb: 264, flash_used_kb: {:.1}, flash_total_kb: 2048, rows: [
+              {{ region: 'SRAM', range: '0x20000000..0x20042000', used: '11.8 KB / 264 KB', accent: 'ice' }},
+              {{ region: 'Flash ROM', range: '0x10000000..0x10200000', used: '{:.1} KB / 2048 KB' }},
+              {{ region: 'Runtime image', range: '0x10000000..0x10020000', used: '{:.1} KB / 128 KB slot' }},
+              {{ region: 'Program module', range: '0x10020000..0x1002015C', used: '0.34 KB · 348 B code+data' }},
+              {{ region: 'BootROM', range: '0x00000000..0x00004000', used: '16 KB (Read-Only)' }}
+            ] }},
+            pins: [ {{ name: 'LEDR', dir: 'OUT · PWM', value: '50%', activity: 'PWM 1 kHz · duty 50%' }}, {{ name: 'LEDG', dir: 'OUT · PWM', value: '50%', activity: 'PWM 1 kHz · duty 50%' }}, {{ name: 'LEDB', dir: 'OUT · PWM', value: '50%', activity: 'PWM 1 kHz · duty 50%' }} ] }}); }}
+        else {{ reply({{}}); }}
+    }} }};"#,
+        (RUNTIME_RP2040.len() + 860) as f32 / 1024.0,
+        (RUNTIME_RP2040.len() + 860) as f32 / 1024.0,
+        RUNTIME_RP2040.len() as f32 / 1024.0,
+    );
     let (page_html, page_script, win_w, win_h, title) = if preview_phone {
         let src = serde_json::to_string(DEFAULT_SOURCE).unwrap_or_else(|_| "\"\"".to_string());
         (PHONE_HTML, format!("window.__PREVIEW_SRC = {src};\n{phone_mock}"), 430.0, 920.0, "S6F0M Workbench (phone preview)")
@@ -1372,15 +1725,33 @@ fn main() {
         let parsed: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(e) => {
-                let msg = json!({ "__error": format!("bad IPC message: {e}") }).to_string();
-                let _ = proxy.send_event(HostEvent::Reply(0, msg));
+                eprintln!("warning: ignored bad IPC message: {e}");
                 return;
             }
         };
         let id = parsed.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-        let cmd = parsed.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        let cmd = parsed.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let data = parsed.get("data").cloned().unwrap_or(Value::Null);
-        let result = handle_command(&handler_state, cmd, &data);
+        // Flash waits for BOOTSEL and copies a UF2, so run it off the WebKit
+        // callback thread. A panic in any host command becomes an error reply
+        // instead of taking down the whole application.
+        if cmd == "flash" {
+            let thread_state = handler_state.clone();
+            let thread_proxy = proxy.clone();
+            std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_command(&thread_state, &cmd, &data)
+                }))
+                .unwrap_or_else(|_| json!({ "ok": false, "error": "flash command failed; reconnect the XIAO and try again" }));
+                let text = serde_json::to_string(&result).unwrap_or_else(|_| "{\"error\":\"serialize failed\"}".to_string());
+                let _ = thread_proxy.send_event(HostEvent::Reply(id, text));
+            });
+            return;
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle_command(&handler_state, &cmd, &data)
+        }))
+        .unwrap_or_else(|_| json!({ "error": format!("host command '{cmd}' failed unexpectedly") }));
         let json_text = serde_json::to_string(&result).unwrap_or_else(|_| "{\"error\":\"serialize failed\"}".to_string());
         let _ = proxy.send_event(HostEvent::Reply(id, json_text));
     };

@@ -68,6 +68,7 @@ pub struct Compiled {
 struct Flat {
     globals: Vec<(String, Option<Expr>, Sp)>,
     crafts: Vec<(String, Vec<String>, Vec<Stmt>, Sp)>,
+    fog_crafts: usize,
     state: Option<(Vec<Stmt>, Sp)>,
     pool: Option<(Vec<Stmt>, Sp)>,
     uses: Vec<String>,
@@ -131,7 +132,7 @@ impl<'a> Loader<'a> {
             return Err(Diag::new(from_file, sp.line, sp.col, format!("Fog cycle detected at '{name}'")));
         }
         self.loading.insert(key.clone());
-        let (source, label, dir, embedded) = match builtin_fog(name) {
+        let (source, label, dir, _embedded) = match builtin_fog(name) {
             Some(fog) => (
                 fog.source.to_string(),
                 format!("<built-in Fog {}>", fog.name),
@@ -157,15 +158,6 @@ impl<'a> Loader<'a> {
         };
         let label_for_parser = label.clone();
         let program = parse_source(&source).map_err(|e| Diag::new(Some(&label_for_parser), e.line, e.col, e.msg))?;
-        if !embedded {
-            for item in &program.items {
-                if let Item::Fog { name: fog_name, .. } = item {
-                    if !fog_name.eq_ignore_ascii_case(&key) {
-                        // A file may declare any Fog; one file may hold several Fogs.
-                    }
-                }
-            }
-        }
         let mut uses = Vec::new();
         self.expand_items(program.items, &dir, Some(&label), false, &mut uses)?;
         self.flat.uses.push(format!("{} ({})", name, label));
@@ -198,6 +190,9 @@ impl<'a> Loader<'a> {
                     self.flat.globals.push((name, init, sp));
                 }
                 Item::Craft { name, params, body, sp } => {
+                    if !allow_entries {
+                        self.flat.fog_crafts += 1;
+                    }
                     self.flat.crafts.push((name, params, body, sp));
                 }
                 Item::State { body, sp } => {
@@ -285,6 +280,7 @@ struct FnBuild {
     name: String,
     arity: u8,
     nlocals: u8,
+    #[allow(dead_code)]
     kind: FnKind,
     code: Vec<u8>,
 }
@@ -464,8 +460,16 @@ fn constant_value(name: &str) -> Option<f32> {
 /// calls, so the function budget and bytecode stay unchanged.
 fn builtin_alias(name: &str) -> Option<&'static str> {
     Some(match name {
-        "print" | "say" => "yell",
+        "print" | "say" | "println" | "log" => "yell",
         "wait" | "sleep" | "delay" => "rest",
+        "millis" | "ms" => "tick",
+        "micros" | "us" => "mote",
+        "reset" | "restart" => "reboot",
+        "pwm" => "glow",
+        "rgb" => "tint",
+        "analog" | "adc" => "sense",
+        "voltage" | "mv" => "volt",
+        "temp" | "celsius" => "fever",
         "sin" => "sine",
         "cos" => "cosine",
         "sqrt" => "root",
@@ -475,8 +479,36 @@ fn builtin_alias(name: &str) -> Option<&'static str> {
         "write" => "lume",
         "toggle" => "flip",
         "mode" => "knot",
+        "len" | "size" => "count",
+        "append" | "add" => "push",
+        "int" | "trunc" => "whole",
+        "float" | "num" => "real",
+        "str" | "string" => "text",
+        "clamp" | "limit" => "bind",
+        "lerp" => "mix",
+        "serialopen" => "uartopen",
+        "serialput" => "uartput",
+        "serialget" => "uartget",
+        "serialtext" => "uarttext",
+        "i2cinit" | "i2cnew" => "wire",
+        "i2cwrite" => "tell",
+        "i2cread" => "fetch",
+        "i2craw" => "hear",
+        "i2cping" => "ping",
+        "i2cscan" => "sniff",
+        "spiinit" => "spinew",
+        "spisend" => "spixfer",
+        "pixinit" => "neoset",
+        "pixset" => "neopaint",
+        "pixshow" => "neoshow",
+        "pixclear" => "neoclear",
+        "pixbright" => "neobright",
         _ => return None,
     })
+}
+
+fn is_shortcut_fn(name: &str) -> bool {
+    matches!(name, "on" | "off" | "neo" | "neooff" | "rgboff" | "blinkled")
 }
 
 impl Compiler {
@@ -513,7 +545,11 @@ impl Compiler {
             ctx.emit_u8(*slot);
         } else if let Some(v) = constant_value(name) {
             ctx.emit_push_num(v);
-        } else if self.callable.contains_key(name) || builtin_by_name(name).is_some() || builtin_alias(name).is_some() {
+        } else if self.callable.contains_key(name)
+            || builtin_by_name(name).is_some()
+            || builtin_alias(name).is_some()
+            || is_shortcut_fn(name)
+        {
             return self.err(sp, format!("function '{name}' must be called with ( )"));
         } else {
             return self.err(sp, format!("unknown name '{name}' (declare it with hold {name} = ...)"));
@@ -608,8 +644,7 @@ impl Compiler {
                 ctx.emit_op(Opcode::Index);
             }
             ExprKind::Call { name, args } => {
-                // Very easy pin shortcuts: on(pin) / off(pin). They write the pin
-                // and switch it to output automatically on the board.
+                // Very easy zero-budget shortcuts that compile straight to native calls.
                 if name == "on" || name == "off" {
                     if args.len() != 1 {
                         return self.err(sp, format!("'{name}' needs 1 argument (pin)"));
@@ -619,6 +654,72 @@ impl Compiler {
                     ctx.emit_op(Opcode::Native);
                     ctx.emit_u8(NativeId::Lume as u8);
                     ctx.emit_u8(2);
+                    return Ok(());
+                }
+                if name == "rgboff" {
+                    if !args.is_empty() {
+                        return self.err(sp, "'rgboff' takes no arguments".to_string());
+                    }
+                    ctx.emit_push_num(0.0);
+                    ctx.emit_push_num(0.0);
+                    ctx.emit_push_num(0.0);
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Tint as u8);
+                    ctx.emit_u8(3);
+                    return Ok(());
+                }
+                if name == "neo" {
+                    if args.len() != 3 {
+                        return self.err(sp, format!("'neo' needs 3 arguments (r, g, b), got {}", args.len()));
+                    }
+                    ctx.emit_push_num(12.0);
+                    ctx.emit_push_num(1.0);
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Neoset as u8);
+                    ctx.emit_u8(2);
+                    ctx.emit_op(Opcode::Pop);
+                    ctx.emit_push_num(12.0);
+                    ctx.emit_push_num(0.0);
+                    for a in args {
+                        self.compile_expr(ctx, a)?;
+                    }
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Neopaint as u8);
+                    ctx.emit_u8(5);
+                    ctx.emit_op(Opcode::Pop);
+                    ctx.emit_push_num(12.0);
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Neoshow as u8);
+                    ctx.emit_u8(1);
+                    return Ok(());
+                }
+                if name == "neooff" {
+                    if !args.is_empty() {
+                        return self.err(sp, "'neooff' takes no arguments".to_string());
+                    }
+                    ctx.emit_push_num(12.0);
+                    ctx.emit_push_num(1.0);
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Neoset as u8);
+                    ctx.emit_u8(2);
+                    ctx.emit_op(Opcode::Pop);
+                    ctx.emit_push_num(12.0);
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Neoclear as u8);
+                    ctx.emit_u8(1);
+                    return Ok(());
+                }
+                if name == "blinkled" {
+                    if args.len() != 3 {
+                        return self.err(sp, format!("'blinkled' needs 3 arguments (times, on_ms, off_ms), got {}", args.len()));
+                    }
+                    ctx.emit_push_num(25.0);
+                    for a in args {
+                        self.compile_expr(ctx, a)?;
+                    }
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Blink as u8);
+                    ctx.emit_u8(4);
                     return Ok(());
                 }
                 if let Some((idx, arity)) = self.callable.get(name).copied() {
@@ -910,7 +1011,7 @@ fn compile_flat(flat: Flat) -> Result<Compiled, Diag> {
         if builtin_by_name(name).is_some() {
             return Err(Diag::new(None, sp.line, sp.col, format!("craft name '{name}' is already a built-in function")));
         }
-        if callable.contains_key(name) || builtin_fog(name).is_some() && false {
+        if callable.contains_key(name) {
             return Err(Diag::new(None, sp.line, sp.col, format!("function '{name}' is defined more than once")));
         }
         if params.len() > MAX_LOCALS {
@@ -925,15 +1026,6 @@ fn compile_flat(flat: Flat) -> Result<Compiled, Diag> {
             kind: FnKind::Craft,
             code: Vec::new(),
         });
-    }
-    // Check duplicate crafts that came from separate Fogs (map insert overwrites, so scan names).
-    {
-        let mut seen = HashSet::new();
-        for (name, _, _, sp) in &flat.crafts {
-            if !seen.insert(name.clone()) {
-                return Err(Diag::new(None, sp.line, sp.col, format!("function '{name}' is defined more than once")));
-            }
-        }
     }
     let state_idx = flat.state.as_ref().map(|_| {
         let idx = funcs.len() as u16;
@@ -998,7 +1090,7 @@ fn compile_flat(flat: Flat) -> Result<Compiled, Diag> {
     }
 
     // Compile crafts.
-    for (ci, (name, params, body, _sp)) in flat.crafts.iter().enumerate() {
+    for (ci, (_name, params, body, _sp)) in flat.crafts.iter().enumerate() {
         let mut ctx = FnCtx::new();
         // Arguments are already copied into locals 0..arity-1 by the VM at Call.
         for p in params {
@@ -1037,7 +1129,9 @@ fn compile_flat(flat: Flat) -> Result<Compiled, Diag> {
         let relocated = relocate_code(&c.funcs[i].code, code_off)
             .map_err(|e| Diag::new(None, 0, 0, e))?;
         c.code.extend_from_slice(&relocated);
-        code_off += len;
+        code_off = code_off
+            .checked_add(len)
+            .ok_or_else(|| Diag::new(None, 0, 0, "compiled program code size overflow"))?;
     }
     if c.code.len() > 0x00FF_FFFF {
         return Err(Diag::new(None, 0, 0, "compiled program is too large"));
@@ -1074,8 +1168,8 @@ fn compile_flat(flat: Flat) -> Result<Compiled, Diag> {
 
     let stats = CompileStats {
         api_functions,
-        fog_functions_used: program_crafts,
-        program_crafts: flat.crafts.len(),
+        fog_functions_used: flat.fog_crafts,
+        program_crafts: flat.crafts.len().saturating_sub(flat.fog_crafts),
         entries,
         total_functions,
         budget: FUNC_BUDGET,
@@ -1142,7 +1236,8 @@ mod tests {
     fn loads_builtin_halo_fog() {
         let src = "use Halo\nState { neoset(NEOPIX, 1) }\nPool { halo(NEOPIX, 1, 0) neoshow(NEOPIX) }\n";
         let out = compile_source(src, Some("test.s6"), &base(), &[]).unwrap();
-        assert_eq!(out.stats.program_crafts, 1);
+        assert_eq!(out.stats.fog_functions_used, 1);
+        assert_eq!(out.stats.program_crafts, 0);
         assert!(out.craft_names.contains(&"halo".to_string()));
     }
 
@@ -1150,11 +1245,46 @@ mod tests {
     fn loads_builtin_npxlm_fog() {
         let src = "use Npxlm\nState { pxlcolor(\"red\") pwmcolor(\"blue\") }\nPool { rest(100) }\n";
         let out = compile_source(src, Some("test.s6"), &base(), &[]).unwrap();
-        assert_eq!(out.stats.program_crafts, 12);
+        assert_eq!(out.stats.fog_functions_used, 12);
+        assert_eq!(out.stats.program_crafts, 0);
         assert_eq!(out.stats.total_functions, 74);
         for name in ["pxlcolor", "pxlwrite", "pxlrgb", "pwmcolor", "pwmwrite", "pwmrgb"] {
             assert!(out.craft_names.contains(&name.to_string()), "{name}");
         }
         assert!(Module::parse(&out.module).is_ok());
+    }
+
+    #[test]
+    fn easy_aliases_and_shortcuts_compile_and_run() {
+        let src = r#"
+Setup {
+  println("easy ok", len([1, 2, 3]), clamp(200, 0, 100))
+  rgb(20, 40, 60)
+  neo(255, 80, 0)
+  blinkled(2, 10, 10)
+  hold v = adc(D0)
+  hold t = temp()
+  println(mv(D0), int(t), v, millis(), micros())
+  rgboff()
+  neooff()
+}
+Pool {
+  rest(50ms)
+}
+"#;
+        let out = compile_source(src, Some("easy_ext.s6"), &base(), &[]).unwrap();
+        assert_eq!(out.stats.api_functions, 60);
+        assert_eq!(out.stats.total_functions, 62);
+        let mut board = crate::MockBoard::new(true);
+        board.set_adc(26, 2048.0);
+        let mut vm = Vm::new(&out.module).unwrap();
+        vm.run(&mut board, vm.init_idx, &[]).unwrap();
+        if let Some(s) = vm.state_idx {
+            vm.run(&mut board, s, &[]).unwrap();
+        }
+        assert_eq!(board.onboard_neo_snapshot(), [0, 0, 0]);
+        assert_eq!(board.rgb_snapshot(), [0.0, 0.0, 0.0]);
+        let log = board.take_output();
+        assert!(log.contains("easy ok 3 100"), "{log}");
     }
 }

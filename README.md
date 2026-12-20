@@ -3,8 +3,8 @@
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
 ![Target](https://img.shields.io/badge/target-XIAO%20RP2040%20%C2%B7%20RP2040-1f6feb)
 ![Bytecode](https://img.shields.io/badge/bytecode-S6F1-93C5FD)
-![Version](https://img.shields.io/badge/version-0.1.0-E2E8F0)
-![Tests](https://img.shields.io/badge/tests-21%20passing-2ea043)
+![Version](https://img.shields.io/badge/version-0.2.1-E2E8F0)
+![Tests](https://img.shields.io/badge/tests-22%20passing-2ea043)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 S6F0M is a complete, self-contained toolchain for the **Seeed Studio XIAO RP2040**. All source code lives in the core Rust workspace, `firmware/`, `fogs/` and `examples/`. Built files (APK, desktop app, CLI and UF2 files) are attached to the GitHub release, not committed to git.
@@ -22,10 +22,10 @@ Release files (also built locally into `dist/`, which is ignored by git):
 
 | File | Size | Purpose |
 |---|---:|---|
-| `S6F0M-Workbench.apk` | ~6.6 MB | Phone app (debug-signed, sideload with “Install unknown apps”) |
-| `s6f0m-workbench` | ~14.8 MB | Linux x86-64 desktop Workbench |
-| `s6f0m` | ~0.66 MB | CLI: check, run, build UF2, convert, inspect pins/bytecode |
-| `*.uf2` | 256–270 KB each | Prebuilt example firmware: blink, rgb, halo, halo8, adc, easy, npxlm |
+| `S6F0M-Workbench.apk` | ~2.1 MB | Phone app (debug-signed, sideload with “Install unknown apps”) |
+| `s6f0m-workbench` | ~1.7 MB | Linux x86-64 desktop Workbench (self-contained v2.1 UI) |
+| `s6f0m` | ~0.64 MB | CLI: check, run, build UF2, convert, inspect pins/bytecode |
+| `*.uf2` | 257–269 KB each | Prebuilt example firmware: blink, rgb, halo, halo8, adc, easy, npxlm, thermo |
 
 ## Screenshots
 
@@ -60,11 +60,11 @@ The desktop app is a Rust binary (`crates/s6f0m-workbench`) that shows the Stitc
 
 - **Header:** emblem, S6F0M · XIAO RP2040 · SWD, transport (Flash & Run, Halt, Step, Reset), live USB badge, **Miles** menu.
 - **Editor:** real textarea with line numbers, click-a-line breakpoints, error line highlight, and keyboard shortcuts.
-- **Flash & Run:** compiles the editor source with the Rust compiler and runs two `Pool` passes in the Rust simulator. Logs, Memory, Stats, Lights and XMAO data update from real results. When a XIAO is connected it then builds a UF2, sends the 1200-baud touch when needed (or uses an already-open RPI-RP2 drive), copies the UF2, and reports the result. Without a board it runs simulation only.
+- **Flash & Run:** compiles the editor source with the Rust compiler and runs two `Pool` passes in the Rust simulator. Logs, Memory, Stats, Lights and XMAO data update from real results. When a XIAO is connected it then builds a UF2, sends the 1200-baud touch when needed (or uses an already-open RPI-RP2 drive), waits for the RPI-RP2 drive to mount, copies the UF2 with retries, and reports the result. Flash runs on a background thread and host commands catch panics, so a slow or failed upload never freezes or closes the window. Without a board it runs simulation only.
 - **Runner Console:** UART log, CH0/CH1 waveform header and `s6f>` REPL. When a serial device is connected, the REPL sends text to the port.
-- **3D XIAO RP2040:** detailed front and back SVG board; drag to orbit, presets 3D/Top/SWD, pad selection and the pin function configurator.
-- **Inspector:** **Memory** (live RAM/Flash usage bars and region table), **Stats** (function budget and bytecode stats), **Lights** (interactive), **XMAO** (live pin mode, level/PWM and activity for D0–D10 and configured LED/NeoPixel entries).
-- **Lights tab:** always lists two onboard LEDs — **Onboard RGB** (`LEDR`/`LEDG`/`LEDB` PWM) and **Onboard NeoPixel** (`NEOPIX`) — plus strip pixels when the program calls `neoset`. Select an LED with the list, coloured swatches or the 3D board, then move the **Hue** or **Light** slider. Each change immediately updates the preview and sends a new simulator run with the live colour, and the firmware's `tint`/`neopaint` path uses the same colours on the board.
+- **3D XIAO RP2040:** a real thick 3D board: separate front and back faces 12 px apart with four PCB side walls, gold castellations and a bottom connector edge, plus extruded 3D USB-C, RP2040 QFN, flash and crystal parts, raised pins and tactile buttons. Drag to orbit, presets 3D/Top/SWD (SWD turns the board around to show the back), pad selection and the pin function configurator.
+- **Inspector:** **Memory** (live RAM/Flash usage bars and region table), **Stats** (function budget and bytecode stats), **Lights** (interactive and live on USB), **XMAO** (live pin mode, level/PWM and activity for D0–D10 and configured LED/NeoPixel entries).
+- **Lights tab:** always lists two onboard LEDs — **Onboard RGB** (`LEDR`/`LEDG`/`LEDB` PWM) and **Onboard NeoPixel** (`NEOPIX`) — plus strip pixels when the program calls `neoset`. Select an LED with the list, coloured swatches or the 3D board, then move the **Hue** or **Light** slider. Each change updates the simulator preview and, when the XIAO is on its USB CDC port, sends `@s6 light rgb R G B` or `@s6 light neo R G B` to the real board. The firmware pauses the running program, applies the colour immediately, and prints `[s6f0m] live ...` on serial. Press **Follow program** to send `@s6 run` and continue the program. Without a XIAO the status shows `Preview only`.
 - **Miles menu:** Open, Save, Save As, Convert Library, Save Logs, Boards & USB, Serial Monitor, Wipe / BOOTSEL, Build UF2, Functions, Shortcuts, Docs. Items that are not on the main window live here and open animated pop-ups (subcategories for Functions and Boards).
 - **Keyboard shortcuts:** `Ctrl+Enter` or `F5` run, `Shift+F5` halt, `F10` step, `Ctrl+R` reset and run, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+O` open, `Ctrl+N` new file, `Ctrl+B` build UF2, `Ctrl+/` toggle `#` comment, `F1` shortcut list, `Esc` close pop-up or menu. A Rust/GTK key handler intercepts them before WebKit, so browser actions such as page save or reload cannot steal them. Shift-clicking or using the Miles menu still works for every action.
 - **Single instance:** launching the app again sends `raise` over a Unix socket (`$XDG_RUNTIME_DIR/s6f0m-workbench.sock`, or `/tmp/s6f0m-workbench-$USER.sock`). The first instance un-minimizes, shows and focuses its existing window, then the second process exits. Set `S6F0M_MULTI=1` to allow multiple windows for testing.
@@ -228,7 +228,11 @@ Pin modes: `look`, `drive`, `rise` (pull-up input), `fall` (pull-down input).
 | LEDG | 16 | onboard green LED, active-LOW, PWM0A |
 | LEDB | 25 | onboard blue LED, active-LOW, PWM4B |
 
-All GPIO are 3.3 V only. PWM is fixed at 1 kHz (`PWM_BASE + 0x14 * slice`, DIV 125, TOP 999, global enable `PWM_BASE + 0xA0`). Software I2C uses open-drain pads + internal pull-ups. NeoPixel timing uses PIO0 SM0 with the NPXLM / pico-examples ws2812 program (`0x6221, 0x1123, 0x1400, 0xa442`), 8 MHz side-set clock (CLKDIV 15.625, 10 cycles/bit, 800 kHz), PINCTRL SIDESET_BASE = GPIO12, SIDESET_COUNT = 1. The earlier v0.1.0 PWM slice base and PIO program/PINCTRL values were wrong; v0.2 fixes both so the onboard RGB PWM LED (red was blinking) and the onboard NeoPixel work.
+All GPIO are 3.3 V only. PWM is fixed at 1 kHz (`PWM_BASE + 0x14 * slice`, DIV 125, TOP 999, global enable `PWM_BASE + 0xA0`). Software I2C uses true open-drain pads (`OD=0`, `PUE=1`, OE toggled) + internal pull-ups. NeoPixel timing uses PIO0 SM0 with a 12-cycle/bit WS2812 program (`0x6321, 0x1223, 0x1400, 0xa442`) at 9.6 MHz (`CLKDIV = (13 << 16) | (5 << 8)` → 800 kHz, `T0H = 312.5 ns`, `T0L = 937.5 ns`, `T1H = 833.3 ns`, `T1L = 416.7 ns`), strong drive (`DRIVE=3`, 12 mA) on `NEOPWR` (GPIO11, 5 ms POR settle) and `NEOPIX` (GPIO12), and `SM0_PINCTRL` configured with both `SIDESET_COUNT=1`/`SIDESET_BASE=pin` and **`SET_COUNT=1`/`SET_BASE=pin`** so `SET PINDIRS, 1` drives the data line properly. `ADC_CS` uses `START_ONCE` (`1 << 2`) and `TS_EN` (`1 << 1`).
+
+Easy zero-budget aliases and shortcuts compiled straight to existing VM natives (keeping the 60 API function budget unchanged): `neo(r, g, b)`, `neooff()`, `rgb(r, g, b)`, `rgboff()`, `blinkled(n, on, off)`, `on(pin)`, `off(pin)`, `println`/`log`, `millis`/`ms`, `micros`/`us`, `reset`/`restart`, `pwm`, `adc`/`analog`, `mv`/`voltage`, `temp`/`celsius`, `len`/`size`, `append`/`add`, `int`/`trunc`, `float`/`num`, `str`/`string`, `clamp`/`limit`, `lerp`, `i2cinit`/`i2cwrite`/`i2cread`/`i2craw`/`i2cping`/`i2cscan`, `spiinit`/`spisend`, and `pixinit`/`pixset`/`pixshow`/`pixclear`/`pixbright`.
+
+Workbench v2.1 integrates all 8 examples, 4 Fogs (`Halo`, `Beacon`, `Npxlm`, `Thermo`), pinout, docs, snippets, and Latin fonts directly inside the app bundle (~341 KB HTML, zero external URLs) with a subtle skeuomorphic Titanium & Obsidian UI, live error-gated **Flash & Run** (triangle icon switches to a circling spinner until done), and onboard-only RGB + NeoPixel Lights controls (strip LED bar removed from the UI).
 
 ## What is implemented where
 
@@ -297,11 +301,13 @@ Checked during this build:
 - Interpreter examples: `rgb.s6` (3 tints logged), `easy.s6` (prints ticks, `halfway`, `done counting`), `halo.s6`, `halo8.s6`, `adc.s6` (`duty 50.0122%` at raw 2048), `blink.s6`.
 - Npxlm Fog: `s6f0m check examples/npxlm.s6` reports **74/200 functions**, 15 VM functions, 1 global, 3,083 code bytes; `s6f0m run examples/npxlm.s6 --pool 1 --no-trace` prints the banner and ends with no error. Direct checks: `pxlcolor("red")` → `neopaint NEOPIX[0] = (255, 0, 0)`, `pxlraw(0, 255, 0)` → `(0, 255, 0)`, `pxlwrite(100, 50, 0)` → `(255, 127, 0)`, `pwmcolor("blue")` → `LEDB 100%`, `pwmwrite(100, 0, 0)` → `LEDR 100%`.
 - Converter: `examples/arduino/Thermo.cpp` → `fogs/Thermo.fog` (2 crafts, 0 skipped); `examples/thermo.s6` prints **25.5 °C** for virtual registers `0x01 0x98` and **-10 °C** for `0x1F 0x60`; `Blink.ino` → `examples/generated/Blink.s6` runs with `[hw] knot LEDR drive`, `lume`, `rest`.
-- Firmware: `cargo build --release` for `thumbv6m-none-eabi` succeeds; runtime image is **46,328 bytes** including USB CDC, auto BOOTSEL and startup telemetry. `s6f0m build` creates UF2 files with family `0xE48BFF56`.
-- Hardware XIAO RP2040: detected on USB as `2e8a:000a Seeed Studio XIAO RP2040` at `/dev/ttyACM0`. Flashed `dist/easy.uf2` by copying to the `RPI-RP2` drive. USB serial read returned the banner `S6F0M RP2040 runtime v0.2 · USB CDC 2e8a:000a` and the hidden line `[s6f0m] auto serial: USB CDC 115200 · 1200-baud touch = BOOTSEL · RAM 11.6 KB / 264 KB · module 0.4 KB · functions 3/200`, followed by `S6F0M easy syntax is alive`, `tick 1`, `still blinking`, `halfway`, `done counting` and more ticks.
-- Automatic BOOTSEL: `s6f0m-workbench --touch /dev/ttyACM0` on running v0.2 firmware made the board leave CDC and appear as `2e8a:0003 Raspberry Pi RP2 Boot` with `/run/media/kairo/RPI-RP2` mounted, without pressing BOOT. `s6f0m-workbench --flash dist/npxlm.uf2` copied the UF2 (269,312 bytes). The board returned as `2e8a:000a`; serial read showed the telemetry line with `module 3.4 KB · functions 15/200` and the program banner `NPXLM on S6F0M: NeoPixel + PWM RGB`, with no runtime error.
-- Hardware LEDs: the NeoPixel PIO program (`0x6221, 0x1123, 0x1400, 0xa442`) and PINCTRL/PIO clock values now match NPXLM / pico-examples, and PWM slice registers now use `PWM_BASE + 0x14 * slice` plus global `PWM_EN` at `0xA0`. **The assistant did not visually measure LED colour, brightness or PWM with an instrument**; confirm the cyan/purple start, rainbows and steady red/green/blue/white on the physical board.
-- Desktop Workbench: release build succeeds; launched on X11 and captured the screenshot above (new icon visible, badge `XIAO · /dev/ttyACM0`, Stats and Lights tabs, detailed 3D XIAO). `s6f0m-workbench --self-test` passes (`run_ok=true`, `lights_ok=true`).
+- Firmware: `cargo build --release` for `thumbv6m-none-eabi` succeeds; runtime image is **47,664 bytes** including USB CDC, auto BOOTSEL, live LED commands, startup telemetry and PIO safety timeouts. `s6f0m build` creates UF2 files with family `0xE48BFF56`.
+- Hardware XIAO RP2040: detected on USB as `2e8a:000a Seeed Studio XIAO RP2040` at `/dev/ttyACM0`. Flashed `easy.uf2` by copying to the `RPI-RP2` drive. USB serial read returned the banner `S6F0M RP2040 runtime v0.2 · USB CDC 2e8a:000a` and the hidden line `[s6f0m] auto serial: USB CDC 115200 · 1200-baud touch = BOOTSEL · RAM 11.6 KB / 264 KB · module 0.4 KB · functions 3/200`, followed by `S6F0M easy syntax is alive`, `tick 1`, `still blinking`, `halfway`, `done counting` and more ticks. On the fixed runtime the boot line shows `RAM 11.6 KB / 264 KB · module 3.4 KB · functions 15/200` and the Npxlm banner `NPXLM on S6F0M: NeoPixel + PWM RGB`.
+- Firmware hang found and fixed: the first Npxlm UF2 froze the board in `neo_show` because the PIO wait loops never called `usb_poll` and the PIO `EXECCTRL` value had `SIDE_EN` set for a mandatory 1-bit side-set. `EXECCTRL` is now `0x0000_3000` (matching `sm_config_sideset(&c, 1, false, false)` / NPXLM), and the TX-full / frame-done waits poll USB and time out with an error instead of wedging. After the fix, a 20-second continuous Npxlm run produced no error and still answered live USB commands.
+- Automatic BOOTSEL and repeat flashing: `s6f0m-workbench --touch /dev/ttyACM0` on running v0.2 firmware makes the board appear as `2e8a:0003 Raspberry Pi RP2 Boot` with `/run/media/kairo/RPI-RP2` mounted, without pressing BOOT. `s6f0m-workbench --flash` now retries a slow to mount / briefly read-only RPI-RP2 volume, retries the touch, and waits longer for the FAT mount. Three back-to-back touch → flash cycles (`269,312` bytes each) all succeeded and returned the board to `2e8a:000a`.
+- Live LED commands: sent `@s6 light rgb 255 0 0`, `@s6 light neo 0 255 0`, `@s6 light rgb 12 34 210`, `@s6 light neo 20 40 200` and `@s6 run` over `/dev/ttyACM0` (both with an open non-blocking port and with the host's open/write/close pattern). Serial replies were `[s6f0m] live rgb 255 0 0`, `[s6f0m] live neo 0 255 0`, `[s6f0m] live rgb 12 34 210`, `[s6f0m] live neo 20 40 200` and `[s6f0m] live off, program resumed`, with no PIO stall or runtime error.
+- Hardware LEDs: the NeoPixel PIO program (`0x6221, 0x1123, 0x1400, 0xa442`), `PINCTRL`, clock divider and `EXECCTRL` now match NPXLM / pico-examples, PWM slice registers use `PWM_BASE + 0x14 * slice` plus global `PWM_EN` at `0xA0`, and `neo_show` completes without timeout on hardware. **The assistant did not see the LEDs or measure colour, brightness or PWM timing with an instrument**; confirm the live colours, cyan/purple start, rainbows and steady red/green/blue/white on the physical board.
+- Desktop Workbench: release build succeeds; launched on X11 and captured screenshots (new icon, badge `XIAO · /dev/ttyACM0`, Stats and Lights tabs, thick 3D XIAO with extruded USB-C/RP2040/flash/crystal). The first 3D screenshot showed the back face because WebKitGTK did not cull it; face visibility is now switched at 90° by camera angle and the re-captured screenshot shows the front correctly. `s6f0m-workbench --self-test` passes (`run_ok=true`, `lights_ok=true`).
 - Phone UI: 430×920 screenshot captured through the desktop WebView preview; `node --check` passes on both app scripts.
 - APK: rebuilt and signed; `apksigner verify --verbose` reports **Verifies**, with v2 and v3 true; `aapt dump badging` shows package `com.s6f0m.workbench`, versionName `0.1.0`, minSdk 24, targetSdk 34, label “S6F0M Workbench”. The APK contains the new launcher icon, `classes.dex`, `assets/index.html`, `assets/default.s6` and the three `lib/*/libs6f0m_android.so` libraries.
 
@@ -736,9 +742,17 @@ The **Lights** tab is an interactive test panel. It always shows the two real on
 - **Onboard RGB**: `LEDR`, `LEDG`, `LEDB` mixed by PWM.
 - **Onboard NeoPixel**: `NEOPIX` with `NEOPWR`.
 
-If your program calls `neoset` for a strip, its pixels also appear in the list. Select a light in the list, a colour circle, or on the 3D board. Move the **Hue** slider. The preview changes at once. The app sends a new simulation run with the chosen hue, saturation 100 and brightness. For the PWM RGB light it sets the three channels to that colour; for the NeoPixel it sets the pixel's red, green and blue bytes. The **Light** slider sets brightness. The same `tint` and `neopaint` calls are used on the board, so a program that sets a colour will be visible on hardware after you flash it.
+If your program calls `neoset` for a strip, its pixels also appear in the list. Select a light in the list, a colour circle, or on the 3D board. Move the **Hue** slider. The preview changes at once and the app sends a new simulation run with the chosen hue, saturation 100 and brightness. For the PWM RGB light it sets the three channels to that colour; for the NeoPixel it sets the pixel's red, green and blue bytes. The **Light** slider sets brightness.
 
-The Lights tab is a simulator control, not a live USB colour stream. To put a colour on the physical LEDs, write `tint(...)`, `pwmcolor(...)`, `neopaint(...)` or `pxlcolor(...)` in your program and flash it. That limit is honest: USB CDC is used for text and BOOTSEL, not for a colour protocol.
+When a XIAO RP2040 is connected on its USB CDC port, every slider move also goes to the real board. The host sends one text line to `/dev/ttyACM0` (or the detected CDC port):
+
+```text
+@s6 light rgb 255 0 0     # onboard PWM RGB, values 0..255
+@s6 light neo 0 255 255   # onboard NeoPixel, values 0..255
+@s6 run                   # leave live mode and continue the program
+```
+
+The firmware prints `[s6f0m] live rgb ...` or `[s6f0m] live neo ...` when it applies a colour. Live mode pauses your program in its delay (`rest`) or between Pool passes, so a rainbow in your program cannot fight your slider. Press **Follow program** in the Lights tab (or send `@s6 run`) to print `[s6f0m] live off, program resumed` and continue the program. Flashing a new program also leaves live mode. The status line under the sliders says `Live on XIAO · /dev/ttyACM0` when the command was sent, and `Preview only` when no CDC port is found. Strip pixels (`neoset` with a non-onboard pin) are simulation previews only; RGB and NeoPixel are live.
 
 ## Chapter 15. The phone app
 
@@ -777,9 +791,15 @@ The build needs the RP2040 runtime file `runtime/rp2040_runtime.bin`. It is embe
 
 **The board does not enter BOOTSEL from touch.** Older firmware does not support automatic touch. Flash v0.2 firmware once by holding BOOT while plugging USB. After that, the 1200-baud touch works by itself.
 
-**The onboard RGB LED is dark or blinks.** Flash the newest UF2. The v0.2 firmware fixed the PWM register addresses. On a steady `tint(100, 0, 0)` or `pwmcolor("red")` the red LED must stay on. If it still blinks, the board is running an old UF2: build again with the new runtime and flash again.
+**The onboard RGB LED is dark or blinks.** Flash the newest UF2. The v0.2 firmware fixed the PWM register addresses, and the newer runtime fixed the NeoPixel PIO setup that could freeze the program before PWM ran. On a steady `tint(100, 0, 0)` or `pwmcolor("red")` the red LED must stay on. If it still blinks, the board is running an old UF2: build again with the new runtime and flash again.
 
-**The NeoPixel is dark.** Use `neoset(NEOPIX, 1)` before `neopaint`/`neoshow`, or use `pxlcolor`/`pxlwrite`/`pxlrgb` from `use Npxlm`. `neoset` powers `NEOPWR`. Flash the newest UF2; older firmware had wrong PIO instruction and pin control values. If you want a custom pin, call `pxlpin(power, data)` first.
+**The NeoPixel is dark or the board stops answering USB.** Flash the newest UF2. Older Npxlm UF2s could freeze in `neo_show` (wrong PIO `EXECCTRL` side-set mode plus wait loops without USB polling). The fixed firmware uses `EXECCTRL = 0x0000_3000`, keeps USB alive inside the wait, and prints `NeoPixel PIO stalled` instead of hanging. If your board is stuck on old firmware, unplug it, hold **BOOT**, plug USB and flash once by copy to `RPI-RP2`.
+
+**Lights sliders show "Preview only".** The XIAO CDC port was not found. Check the header badge; close the Serial Monitor and any other serial terminal so the host can open the port. On Linux you need the `dialout` group. If the board is in BOOTSEL, flash it and wait for `XIAO · /dev/ttyACM0`.
+
+**The board runs its own rainbow instead of my Lights colour.** The old program was still running. Drag a slider once (this enters live mode and pauses the program), or press **Follow program** to resume the program on purpose. Re-flashing always exits live mode.
+
+**A second upload fails or the app closes.** The new host runs flashing on a background thread, catches panics and retries a slow RPI-RP2 mount or a temporary "Permission denied" copy for several seconds. Rebuild and use the new Workbench. In the terminal, `s6f0m-workbench --touch /dev/ttyACM0` then `s6f0m-workbench --flash file.uf2` uses the same retry path.
 
 **A colour name does nothing on Npxlm.** Names are lowercase: `"red"`, not `"Red"`. An unknown name turns the LED off, like NPXLM.
 

@@ -55,7 +55,9 @@ pub fn build_uf2(runtime: &[u8], module: &[u8]) -> Result<Vec<u8>, String> {
     if module.is_empty() {
         return Err("compiled module is empty".to_string());
     }
-    let end = PROGRAM_FLASH_OFFSET as usize + module.len();
+    let end = (PROGRAM_FLASH_OFFSET as usize)
+        .checked_add(module.len())
+        .ok_or_else(|| "module size overflow".to_string())?;
     if end > 0x20_0000 {
         return Err(format!(
             "firmware image is {end} bytes; the XIAO RP2040 flash is 2097152 bytes"

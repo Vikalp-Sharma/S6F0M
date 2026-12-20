@@ -499,9 +499,14 @@
       + '<span id="light-preview-label" class="text-dark-on-surface">Onboard RGB</span>'
       + '</div>'
       + '<div id="light-info" class="text-dark-on-surface-variant"></div>'
+      + '<div class="flex items-center justify-between gap-gutter-sm">'
+      + '<span id="light-live-status" class="text-dark-tertiary font-mono text-mono-sm">Preview only</span>'
+      + '<button id="light-resume" type="button" class="px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant text-label-sm">Follow program</button>'
+      + '</div>'
       + '</div>';
     var sel = $('#light-target');
     sel.addEventListener('change', function () { selectLightTarget(sel.value); });
+    $('#light-resume').addEventListener('click', function () { resumeBoardProgram(); });
     $('#light-hue').addEventListener('input', function () {
       lightState.hue = parseInt(this.value, 10) || 0;
       lightState.overrideActive = true;
@@ -553,7 +558,7 @@
     if (bv) bv.textContent = Math.round(lightState.bright) + '%';
     var info = $('#light-info');
     if (info) {
-      info.innerHTML = 'Two LEDs are onboard: RGB (LEDR / LEDG / LEDB PWM) and NeoPixel (NEOPIX). Select one, then drag Hue or Light — the colour changes live.'
+      info.innerHTML = 'Two LEDs are onboard: RGB (LEDR / LEDG / LEDB PWM) and NeoPixel (NEOPIX). Select one, then drag Hue or Light — the preview changes live and the command goes to the XIAO when its CDC port is connected.'
         + (strip ? ' A strip of ' + strip.count + ' WS2812 LED' + (strip.count === 1 ? '' : 's') + ' on ' + esc(strip.pin) + ' is active (brightness ' + strip.bright + '%).' : '');
     }
     renderLightPreview();
@@ -588,7 +593,58 @@
       if (r.lights) lightState.lights = r.lights;
       if (r.pins) updatePins(r.pins);
       renderLights();
+      queueLiveLight();
     } catch (e) { /* keep the local preview if the host is busy */ }
+  }
+  function currentLightRGB255(target) {
+    var L = lightState.lights || {};
+    if (target === 'neo' && L.neo) return [Math.round(L.neo.r), Math.round(L.neo.g), Math.round(L.neo.b)];
+    if (target === 'rgb' && L.rgb) return [Math.round(L.rgb.r * 2.55), Math.round(L.rgb.g * 2.55), Math.round(L.rgb.b * 2.55)];
+    return null;
+  }
+  function queueLiveLight() {
+    if (!hasHost) return;
+    if (lightState.liveTimer) return;
+    lightState.liveTimer = setTimeout(function () {
+      lightState.liveTimer = 0;
+      sendLiveLight();
+    }, 45);
+  }
+  async function sendLiveLight() {
+    var target = lightState.target === 'neo' ? 'neo' : (lightState.target === 'rgb' ? 'rgb' : null);
+    var st = $('#light-live-status');
+    if (!target) {
+      if (st) st.textContent = 'Strip LED: preview only';
+      return;
+    }
+    var rgb = currentLightRGB255(target);
+    if (!rgb) return;
+    try {
+      var r = await hostCall('light_live', { target: target, r: rgb[0], g: rgb[1], b: rgb[2] });
+      if (!st) return;
+      if (r && r.ok) {
+        st.textContent = 'Live on XIAO · ' + r.path;
+        st.style.color = '#93C5FD';
+      } else {
+        st.textContent = 'Preview only · connect XIAO CDC for live LED';
+        st.style.color = '';
+      }
+    } catch (e) {
+      if (st) st.textContent = 'Preview only';
+    }
+  }
+  async function resumeBoardProgram() {
+    if (!hasHost) return;
+    try {
+      var r = await hostCall('light_resume', {});
+      if (r && r.ok) {
+        appendLog('[lights] XIAO program resumed on ' + r.path, 'wb-log-dim');
+        var st = $('#light-live-status');
+        if (st) { st.textContent = 'Program running on XIAO'; st.style.color = ''; }
+      } else {
+        appendLog('[lights] ' + ((r && r.error) || 'no XIAO CDC port'), 'wb-log-dim');
+      }
+    } catch (e) { /* ignore */ }
   }
   function updateLights(lights) {
     lightState.lights = lights || { rgb: { r: 0, g: 0, b: 0 }, neo: { r: 0, g: 0, b: 0 }, strip: null };

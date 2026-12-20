@@ -4,11 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use s6f0m::compiler::{compile_file, Diag};
+use s6f0m::compiler::compile_file;
 use s6f0m::converter::convert_path;
 use s6f0m::fogdata::{builtin_fog, builtin_fog_craft_count, BUILTIN_FOGS};
 use s6f0m::{build_firmware, Compiled, MockBoard};
-use s6vm::vm::fmt_num;
 use s6vm::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -95,7 +94,7 @@ CONVERT OPTIONS\n\
 \n\
 FOG SEARCH\n\
   Local Fogs: <program dir>/<Name>.fog, <program dir>/fogs/, ./fogs/\n\
-  Built-in:   Halo, Beacon"
+  Built-in:   Halo, Beacon, Npxlm"
     );
 }
 
@@ -238,6 +237,9 @@ fn parse_addr(text: &str) -> Result<u8, String> {
     } else {
         text.parse::<u32>().map_err(|_| format!("bad number '{text}'"))?
     };
+    if v > 0xff {
+        return Err(format!("byte/address '{text}' is out of range (0..255)"));
+    }
     Ok(v as u8)
 }
 

@@ -65,7 +65,7 @@ fn mode_name(mode: PinMode) -> &'static str {
     }
 }
 
-fn num(mut x: f32) -> String {
+fn num(x: f32) -> String {
     let mut buf = [0u8; 32];
     let n = fmt_num(x, &mut buf);
     String::from_utf8_lossy(&buf[..n]).into_owned()
@@ -171,9 +171,9 @@ impl MockBoard {
             .iter()
             .map(|px| {
                 [
-                    (px[0] as u32 * self.neo_bright as u32 / 100) as u8,
-                    (px[1] as u32 * self.neo_bright as u32 / 100) as u8,
-                    (px[2] as u32 * self.neo_bright as u32 / 100) as u8,
+                    ((px[0] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8,
+                    ((px[1] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8,
+                    ((px[2] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8,
                 ]
             })
             .collect()
@@ -259,13 +259,14 @@ impl Board for MockBoard {
 
     fn pwm_write(&mut self, pin: u8, percent: f32) -> BResult<()> {
         self.check_pin(pin)?;
-        let p = if percent < 0.0 {
+        let p = if !percent.is_finite() || percent < 0.0 {
             0.0
         } else if percent > 100.0 {
             100.0
         } else {
             percent
         };
+        self.pins[pin as usize].mode = Some(PinMode::Drive);
         self.pins[pin as usize].pwm = p;
         self.hw(&format!("glow {} {}%", pin_label(pin), num(p)));
         Ok(())
@@ -460,10 +461,19 @@ impl Board for MockBoard {
         }
         let mut line = format!("neoshow {}:", pin_label(pin));
         for px in &self.neo_pixels {
-            let r = (px[0] as u32 * self.neo_bright as u32 / 100) as u8;
-            let g = (px[1] as u32 * self.neo_bright as u32 / 100) as u8;
-            let b = (px[2] as u32 * self.neo_bright as u32 / 100) as u8;
+            let r = ((px[0] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8;
+            let g = ((px[1] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8;
+            let b = ((px[2] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8;
             let _ = write!(line, " #{r:02x}{g:02x}{b:02x}");
+        }
+        if pin == 12 {
+            if let Some(px) = self.neo_pixels.first() {
+                self.onboard_neo = [
+                    ((px[0] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8,
+                    ((px[1] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8,
+                    ((px[2] as u32 * self.neo_bright as u32 + 50) / 100).min(255) as u8,
+                ];
+            }
         }
         self.hw(&line);
         Ok(())

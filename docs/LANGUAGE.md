@@ -209,7 +209,7 @@ See the table in the root README. Notes:
 - `spinew` only accepts D8=SCK, D9=MISO, D10=MOSI.
 - `uartopen` only accepts TX=D6 and RX=D7 on the XIAO RP2040; the console defaults to 115200 8N1.
 - Firmware v0.2 sends `yell` / `print` text to USB CDC (VID `0x2e8a`, PID `0x000a`, 115200 8N1) and mirrors it to UART0 on D6/D7 when the transmit FIFO has space. Opening the USB port at 1200 baud makes the firmware reboot into BOOTSEL (`RPI-RP2`). At startup the firmware prints a banner and a telemetry line with RAM, module size and function count.
-- The board can also be driven from the Workbench **Lights** tab. The simulator accepts a `light` object in a `run` call and returns the current LED values in `lights`; the host sends a new `run` on every hue or brightness change.
+- The board can also be driven from the Workbench **Lights** tab. The simulator accepts a `light` object in a `run` call and returns the current LED values in `lights`; the host sends a new `run` on every hue or brightness change. When a XIAO CDC port is connected the host also writes `@s6 light rgb R G B`, `@s6 light neo R G B` (0..255) or `@s6 run` to it. Live mode pauses the program between Pool passes or in `delay_ms`, applies the colour through the normal PWM / NeoPixel (PIO) code, and resumes when `@s6 run` arrives. `follow program` in the UI sends that resume line.
 - Pin and mode aliases: `LED` = `LEDR`, `NEOPIXEL` = `NEOPIX`; `input` = `look`, `output` = `drive`, `pullup`/`up` = `rise`, `pulldown`/`down` = `fall`.
 - NeoPixel strips: `neoset(pin, count)` once, then `neopaint(pin, index, r, g, b)`, optional `neobright(pin, percent)`, `neoshow(pin)`, `neoclear(pin)`. `NEOPIX` also drives `NEOPWR` (GPIO11) HIGH.
 
