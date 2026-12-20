@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate self-contained S6F0M Workbench v0.2.3 HTML with all app data embedded."""
+"""Generate self-contained S6F0M Workbench v0.2.4 HTML with all app data embedded."""
 import base64
 import json
 import re
@@ -87,7 +87,7 @@ for name, desc, builtin in FOGS_META:
     })
 
 embedded_data = json.dumps(
-    {"version": "0.2.3", "examples": examples, "fogs": fogs},
+    {"version": "0.2.4", "examples": examples, "fogs": fogs},
     ensure_ascii=False,
     separators=(",", ":"),
 ).replace("</", "<\\/")

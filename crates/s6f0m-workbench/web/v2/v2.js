@@ -1,4 +1,4 @@
-/* S6F0M Workbench v0.2.3 — Unified Desktop & Android App Layer (Self-Contained) */
+/* S6F0M Workbench v0.2.4 — Unified Desktop & Android App Layer (Self-Contained) */
 (function () {
   'use strict';
 
@@ -10,7 +10,7 @@
   var hasHost = isDesktop || isAndroid;
 
   // All examples, Fogs, and reference metadata are embedded directly inside the app.
-  var EMBED = window.__S6_DATA || { version: '0.2.3', examples: [], fogs: [] };
+  var EMBED = window.__S6_DATA || { version: '0.2.4', examples: [], fogs: [] };
   var DEFAULT_EX = EMBED.examples[0] || {
     file: 'rgb.s6',
     content: 'State {\n  yell("S6F0M on XIAO RP2040")\n  rgb(20, 60, 100)\n}\n\nPool {\n  rest(1000)\n}\n'
@@ -19,7 +19,7 @@
     content: DEFAULT_EX.content,
     name: 'rgb.mfbs',
     path: null,
-    version: EMBED.version || '0.2.3'
+    version: EMBED.version || '0.2.4'
   };
 
   function esc(v) {
@@ -113,8 +113,8 @@
     logTs: false,
     logs: [],
     boardView: 'tilt',
-    boardRx: 18,
-    boardRy: -26,
+    boardRx: 22,
+    boardRy: -30,
     boardZoom: 1,
     selectedPin: 'D0',
     pins: [],
@@ -509,15 +509,11 @@
   function onCodeEdited() {
     state.dirty = true;
     renderEditor(false);
-    scheduleAutosave();
     scheduleCheck();
   }
-  function scheduleAutosave() {
+  function notifyResetFile(name) {
     if (!hasHost) return;
-    if (autosaveTimer) clearTimeout(autosaveTimer);
-    autosaveTimer = setTimeout(function () {
-      hostCall('autosave', { content: codeEl.value, name: state.name }).catch(function () {});
-    }, 450);
+    hostCall('reset_file', { name: name || 'untitled.mfbs' }).catch(function () {});
   }
   function scheduleCheck() {
     if (!hasHost) return;
@@ -755,98 +751,85 @@
     return [Math.round(neo.r), Math.round(neo.g), Math.round(neo.b)];
   }
 
+  function projectBoardLabels(rx, ry, z, smooth) {
+    var layer = $('#board-labels');
+    if (!layer) return;
+    var rxRad = rx * Math.PI / 180;
+    var ryRad = ry * Math.PI / 180;
+    var cosRx = Math.cos(rxRad), sinRx = Math.sin(rxRad);
+    var cosRy = Math.cos(ryRad), sinRy = Math.sin(ryRad);
+    var edgeOn = Math.abs(cosRy) < 0.28;
+    layer.classList.toggle('edge-hide', edgeOn);
+    var facingFront = cosRy * cosRx >= 0;
+    var zLocal = facingFront ? 9 : -9;
+    var P = 1100;
+    var items = layer.querySelectorAll('.pin-lbl');
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i];
+      var lx = +el.getAttribute('data-lx');
+      var ly = +el.getAttribute('data-ly');
+      // Match CSS transform order: translateZ(82) scale(z) rotateX(rx) rotateY(ry)
+      var x1 = lx * cosRy + zLocal * sinRy;
+      var z1 = -lx * sinRy + zLocal * cosRy;
+      var y2 = ly * cosRx - z1 * sinRx;
+      var z2 = ly * sinRx + z1 * cosRx;
+      var sx = x1 * z;
+      var sy = y2 * z;
+      var sz = z2 * z + 82;
+      var f = P / Math.max(120, P - sz);
+      var px = sx * f;
+      var py = sy * f;
+      var anchor = x1 < 0 ? '-100%' : '0%';
+      el.classList.toggle('smooth', !!smooth);
+      el.classList.toggle('board-hidden', edgeOn);
+      el.style.transform = 'translate3d(' + px.toFixed(1) + 'px,' + py.toFixed(1) + 'px,0) translate(' + anchor + ',-50%)';
+    }
+  }
+
   function applyBoardTransform(smooth) {
     var scene = $('#xiao-scene');
     if (!scene) return;
     scene.classList.toggle('smooth', !!smooth);
     var rx = state.boardRx, ry = state.boardRy, z = clamp(state.boardZoom || 1, 0.78, 1.42);
-    // translateZ(82px) lifts the rotated PCB clear of Z=0 stacking planes so D0..D6 labels never clip.
     scene.style.transform = 'translateZ(82px) scale(' + z.toFixed(2) + ') rotateX(' + rx.toFixed(1) + 'deg) rotateY(' + ry.toFixed(1) + 'deg)';
-    var sx = 50 - clamp(ry, -50, 50) * 0.7;
-    var sy = 50 + clamp(rx, -50, 50) * 0.7;
-    scene.style.setProperty('--sx', sx.toFixed(1) + '%');
-    scene.style.setProperty('--sy', sy.toFixed(1) + '%');
-    // Explicit face & edge visibility switching avoids WebKitGTK software-compositing and BSP splitting bugs
-    // where hidden back-side PCB edges occlude overhanging D0..D6 / 5V..D7 pad labels.
+    // Explicit face visibility switching avoids WebKitGTK software-compositing backface bugs.
     var front = scene.querySelector('.xiao-front');
     var back = scene.querySelector('.xiao-back');
     var rxRad = rx * Math.PI / 180;
     var ryRad = ry * Math.PI / 180;
-    var sinRy = Math.sin(ryRad);
-    var cosRy = Math.cos(ryRad);
-    var sinRx = Math.sin(rxRad);
-    var cosRx = Math.cos(rxRad);
     if (front && back) {
-      var facingFront = cosRy * cosRx >= 0;
+      var facingFront = Math.cos(ryRad) * Math.cos(rxRad) >= 0;
       front.style.visibility = facingFront ? 'visible' : 'hidden';
       front.style.pointerEvents = facingFront ? 'auto' : 'none';
       back.style.visibility = facingFront ? 'hidden' : 'visible';
       back.style.pointerEvents = facingFront ? 'none' : 'auto';
     }
-    var eL = scene.querySelector('.xiao-edge.left');
-    var eR = scene.querySelector('.xiao-edge.right');
-    var eT = scene.querySelector('.xiao-edge.top');
-    var eB = scene.querySelector('.xiao-edge.bottom');
-    // Wait: in CSS rotateY(ry) (+X right, +Y down, +Z toward viewer):
-    //   x' = x cos(ry) + z sin(ry),  z' = -x sin(ry) + z cos(ry)
-    // Back side (-Z) faces viewer when cos(ry)*cos(rx) < 0.
-    // Side walls: eL (-1,0,0) faces viewer when +sin(ry) > 0? No! z' of (-1,0,0) is +sin(ry),
-    // and eR (+1,0,0) z' is -sin(ry). Check empirically at ry = -26 deg (right side closer):
-    // hiding eL prevents BSP splitting from clipping overhanging D0..D6 labels!
-    if (eL) eL.style.visibility = sinRy > 0.04 ? 'visible' : 'hidden';
-    if (eR) eR.style.visibility = sinRy < -0.04 ? 'visible' : 'hidden';
-    if (eT) eT.style.visibility = (sinRx * cosRy) < -0.04 ? 'visible' : 'hidden';
-    if (eB) eB.style.visibility = (sinRx * cosRy) > 0.04 ? 'visible' : 'hidden';
+    projectBoardLabels(rx, ry, z, smooth);
   }
 
   function updateBoardLedsOnly(host, neoOn, neoCol, rgbOn, rgbCol) {
     var neoDome = host.querySelector('.xiao-neo-dome');
     if (neoDome) {
-      neoDome.style.backgroundColor = neoOn ? neoCol : '#161B24';
-      neoDome.style.boxShadow = neoOn ? '0 0 18px ' + neoCol + ',0 0 6px ' + neoCol : 'none';
-    }
-    var neoSplash = host.querySelector('.xiao-neo-splash');
-    if (neoSplash) {
-      neoSplash.style.backgroundColor = neoOn ? neoCol : 'transparent';
-      neoSplash.style.opacity = neoOn ? '0.46' : '0';
+      neoDome.style.backgroundColor = neoOn ? neoCol : '#161C26';
+      neoDome.style.boxShadow = neoOn ? '0 0 12px ' + neoCol + ',0 0 4px ' + neoCol : 'none';
     }
     var rgbLens = host.querySelector('.xiao-rgb-lens');
     if (rgbLens) {
-      rgbLens.style.backgroundColor = rgbOn ? rgbCol : '#11161F';
-      rgbLens.style.boxShadow = rgbOn ? '0 0 14px ' + rgbCol + ',0 0 5px ' + rgbCol : 'none';
-    }
-    var rgbSplash = host.querySelector('.xiao-rgb-splash');
-    if (rgbSplash) {
-      rgbSplash.style.backgroundColor = rgbOn ? rgbCol : 'transparent';
-      rgbSplash.style.opacity = rgbOn ? '0.42' : '0';
+      rgbLens.style.backgroundColor = rgbOn ? rgbCol : '#141A24';
+      rgbLens.style.boxShadow = rgbOn ? '0 0 10px ' + rgbCol + ',0 0 4px ' + rgbCol : 'none';
     }
   }
 
-  var TRACE_SVG = '<svg class="xiao-trace-svg" viewBox="0 0 142 196" preserveAspectRatio="none" aria-hidden="true">'
-    + '<g fill="none" stroke="rgba(212,180,115,0.22)" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">'
-    // Left castellations (D0..D6) -> RP2040 package
-    + '<path d="M2 34 H22 L38 78"/><path d="M2 57 H20 L38 86"/><path d="M2 80 H38"/>'
-    + '<path d="M2 103 H38"/><path d="M2 126 H25 L38 118"/><path d="M2 149 H18 L28 134 L42 134"/>'
-    + '<path d="M2 172 H32 L48 164"/>'
-    // Right castellations (5V..D7) -> RP2040 / power plane
-    + '<path d="M140 34 H116 L102 68"/><path d="M140 57 H118 L104 78"/><path d="M140 80 H104"/>'
-    + '<path d="M140 103 H104"/><path d="M140 126 H112 L104 118"/><path d="M140 149 H124 L108 134"/>'
-    + '<path d="M140 172 H102 L94 162"/>'
-    // USB-C differential pair + NeoPixel + Flash buses
-    + '<path d="M68 14 V52 L65 68" stroke="rgba(147,197,253,0.18)"/>'
-    + '<path d="M74 14 V52 L77 68" stroke="rgba(147,197,253,0.18)"/>'
-    + '<path d="M71 136 V142"/><path d="M52 136 L34 146"/><path d="M88 136 L112 146"/>'
-    + '<path d="M66 163 V174"/><path d="M76 163 V174"/>'
-    + '</g>'
-    // Tiny copper vias
-    + '<g fill="rgba(212,180,115,0.34)">'
-    + '<circle cx="22" cy="34" r="1.4"/><circle cx="20" cy="57" r="1.4"/><circle cx="25" cy="126" r="1.4"/>'
-    + '<circle cx="116" cy="34" r="1.4"/><circle cx="118" cy="57" r="1.4"/><circle cx="112" cy="126" r="1.4"/>'
-    + '<circle cx="48" cy="164" r="1.3"/><circle cx="94" cy="162" r="1.3"/><circle cx="34" cy="60" r="1.3"/><circle cx="108" cy="60" r="1.3"/>'
-    + '</g></svg>';
+  function prismHtml(cls, inner, extraAttr) {
+    return '<div class="prism ' + cls + '"' + (extraAttr || '') + '>'
+      + '<div class="prism-top">' + (inner || '') + '</div>'
+      + '<div class="pw t"></div><div class="pw b"></div><div class="pw l"></div><div class="pw r"></div>'
+      + '</div>';
+  }
 
   function renderBoard() {
     var host = $('#board-3d');
+    var labelLayer = $('#board-labels');
     if (!host) return;
     var rgb = getOnboardRgb255();
     var neo = getOnboardNeo255();
@@ -867,8 +850,8 @@
 
     var aura = $('#board-aura');
     if (aura) {
-      if (neoOn) { aura.style.background = neoCol; aura.style.opacity = '0.28'; }
-      else if (rgbOn) { aura.style.background = rgbCol; aura.style.opacity = '0.22'; }
+      if (neoOn) { aura.style.background = neoCol; aura.style.opacity = '0.24'; }
+      else if (rgbOn) { aura.style.background = rgbCol; aura.style.opacity = '0.2'; }
       else { aura.style.opacity = '0'; }
     }
 
@@ -892,85 +875,66 @@
     var leftPads = ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6'];
     var rightPads = ['5V', 'GND', '3V3', 'D10', 'D9', 'D8', 'D7'];
 
-    function padHtml(name, idx, side) {
-      var top = 28 + idx * 23;
+    function padState(name) {
       var sel = state.selectedPin === name;
       var p = byPin[name];
       var pc = state.pinCtrl[name];
       var i2sRole = owned[name];
-      var cls = 'pad3d ' + side + (sel ? ' selected' : '');
-      var style = 'top:' + top + 'px;';
+      var mcls = sel ? ' selected' : '';
+      var style = '';
       var pill = '';
-      if (name === '5V') cls += ' pwr-5v';
-      else if (name === '3V3') cls += ' pwr-3v';
-      else if (name === 'GND') cls += ' pwr-gnd';
+      if (name === '5V') mcls += ' pwr-5v';
+      else if (name === '3V3') mcls += ' pwr-3v';
+      else if (name === 'GND') mcls += ' pwr-gnd';
       else if (i2sRole) {
-        cls += ' m-i2s';
+        mcls += ' m-i2s';
         pill = '<span class="pad-pill i2s">' + esc(i2sRole) + '</span>';
       } else if (pc && pc.mode === 'in') {
-        cls += ' m-in' + (pc.inVal ? '' : ' is-lo');
+        mcls += ' m-in' + (pc.inVal ? '' : ' is-lo');
         pill = '<span class="pad-pill in">' + (pc.inMv >= 0 ? (pc.inMv / 1000).toFixed(1) + 'V' : (pc.inVal ? 'HI' : 'LO')) + '</span>';
       } else if (pc && pc.mode === 'out') {
-        cls += ' m-out';
-        style += '--vfrac:' + (pc.mv / 3300).toFixed(2) + ';';
+        mcls += ' m-out';
+        style = '--vfrac:' + (pc.mv / 3300).toFixed(2) + ';';
         pill = '<span class="pad-pill out">' + (pc.mv / 1000).toFixed(1) + 'V</span>';
       } else if (p && (p.pwm > 0 || p.level)) {
         pill = '<span class="pad-pill">' + esc(p.pwm > 0 ? Math.round(p.pwm) + '%' : 'HI') + '</span>';
       }
-      var tagInner = side === 'L' ? (pill + '<span>' + name + '</span>') : ('<span>' + name + '</span>' + pill);
-      return '<div class="' + cls + '" style="' + style + '" data-pad="' + name + '" title="' + esc(name) + '"><span class="pad-tag">' + tagInner + '</span></div>';
+      return { mcls: mcls, style: style, pill: pill };
     }
 
     var pads = '';
-    var backPads = '';
+    var labels = '';
     for (var i = 0; i < 7; i++) {
-      pads += padHtml(leftPads[i], i, 'L') + padHtml(rightPads[i], i, 'R');
-      var bTop = 29 + i * 23;
-      // Back view mirrors left/right castellations to match physical Seeed XIAO RP2040 PCB silkscreen.
-      backPads += '<div class="back-edge-pad L" style="top:' + bTop + 'px"><span>' + rightPads[i] + '</span></div>'
-        + '<div class="back-edge-pad R" style="top:' + bTop + 'px"><span>' + leftPads[i] + '</span></div>';
+      var top = 26 + i * 22;
+      var ly = -63 + i * 22; // centered on 188px PCB (31 + i*22 - 94)
+      var lName = leftPads[i], rName = rightPads[i];
+      var ls = padState(lName), rs = padState(rName);
+      pads += '<div class="pad3d L' + ls.mcls + '" style="top:' + top + 'px;' + ls.style + '" data-pad="' + lName + '" title="' + esc(lName) + '"></div>'
+        + '<div class="pad3d R' + rs.mcls + '" style="top:' + top + 'px;' + rs.style + '" data-pad="' + rName + '" title="' + esc(rName) + '"></div>';
+      labels += '<span class="pin-lbl' + ls.mcls + '" data-lx="-84" data-ly="' + ly + '" data-pad="' + lName + '">' + ls.pill + '<span>' + lName + '</span></span>'
+        + '<span class="pin-lbl' + rs.mcls + '" data-lx="84" data-ly="' + ly + '" data-pad="' + rName + '"><span>' + rName + '</span>' + rs.pill + '</span>';
     }
-
-    var smds = '<div class="xiao-smd" style="left:22px;top:58px"></div>'
-      + '<div class="xiao-smd r" style="left:36px;top:58px"></div>'
-      + '<div class="xiao-smd" style="right:22px;top:58px"></div>'
-      + '<div class="xiao-smd r" style="right:36px;top:58px"></div>'
-      + '<div class="xiao-smd" style="left:22px;top:164px"></div>'
-      + '<div class="xiao-smd r" style="right:22px;top:161px"></div>';
 
     host.innerHTML = '<div class="xiao-scene" id="xiao-scene">'
       + '<div class="xiao-pcb">'
+      + '<div class="xiao-shadow"></div>'
       + '<div class="xiao-edge left"></div><div class="xiao-edge right"></div>'
       + '<div class="xiao-edge top"></div><div class="xiao-edge bottom"></div>'
-      // Front face (CAD-grade XIAO RP2040)
+      // Minimal solid-depth extruded front face
       + '<div class="xiao-face xiao-front">'
-      + TRACE_SVG
-      + '<div class="xiao-usbc"><div class="usbc-top"><div class="usbc-slot"></div><div class="usbc-pins"></div></div><div class="usbc-front"></div><div class="usbc-side l"></div><div class="usbc-side r"></div></div>'
-      + '<div class="xiao-btn boot"><span>BOOT</span></div>'
-      + '<div class="xiao-btn rst"><span>RST</span></div>'
-      + '<div class="xiao-neo-splash"></div>'
-      + '<div class="xiao-neo" data-light-click="neo" title="Click to control Onboard NeoPixel (WS2812B · GPIO12)">'
-      + '<div class="xiao-neo-cavity"><div class="xiao-neo-dome"></div></div>'
-      + '<span class="xiao-neo-lbl">NEO</span></div>'
-      + smds
-      + '<div class="xiao-mcu-frame"><div class="xiao-mcu"><b>RP2040</b><small>DUAL M0+</small></div></div>'
-      + '<div class="xiao-xtal" title="12 MHz Crystal">12M</div>'
-      + '<div class="xiao-flash" title="2 MB QSPI Flash">2MB</div>'
-      + '<div class="xiao-ldo" title="3.3V LDO Regulator"></div>'
-      + '<div class="xiao-pwr-led" title="3.3V Power LED"></div>'
-      + '<div class="xiao-rgb-splash"></div>'
-      + '<div class="xiao-rgb" data-light-click="rgb" title="Click to control Onboard RGB LED (active-LOW PWM)">'
-      + '<div class="xiao-rgb-lens"></div>'
-      + '<span class="xiao-rgb-lbl">RGB</span></div>'
+      + prismHtml('xiao-usbc', '<div class="usbc-slot"></div>', ' title="USB-C"')
+      + prismHtml('xiao-btn boot', '', ' title="BOOT"')
+      + prismHtml('xiao-btn rst', '', ' title="RST"')
+      + prismHtml('xiao-neo', '<div class="xiao-neo-dome"></div>', ' data-light-click="neo" title="Onboard NeoPixel (GPIO12)"')
+      + prismHtml('xiao-mcu', '<b>RP2040</b>', ' title="RP2040 Dual Cortex-M0+"')
+      + prismHtml('xiao-rgb', '<div class="xiao-rgb-lens"></div>', ' data-light-click="rgb" title="Onboard RGB LED"')
       + pads
       + '</div>'
-      // Back face (underside USB-C shell, mirrored castellations, SWD & BAT pads)
+      // Minimal back face
       + '<div class="xiao-face xiao-back">'
       + '<div class="usbc-back-plate"></div>'
-      + backPads
-      + '<div style="text-align:center;margin-top:4px"><div style="font-family:var(--mono);font-size:6.5px;color:#64748B;letter-spacing:.12em">SEEED STUDIO</div>'
-      + '<div style="font-family:var(--display);font-size:10.5px;font-weight:700;color:#E6ECF4;margin-top:2px">XIAO RP2040</div>'
-      + '<div style="font-family:var(--mono);font-size:6px;color:#93C5FD;letter-spacing:.08em;margin-top:1px">S6F0M v0.2.3</div></div>'
+      + '<div style="text-align:center"><div style="font-family:var(--mono);font-size:6px;color:#64748B;letter-spacing:.12em">SEEED</div>'
+      + '<div style="font-family:var(--display);font-size:10px;font-weight:700;color:#E6ECF4;margin-top:2px">XIAO RP2040</div></div>'
       + '<div class="swd-grid">'
       + '<div class="swd-pad"><span>SWCLK</span></div><div class="swd-pad"><span>SWDIO</span></div>'
       + '<div class="swd-pad"><span>GND</span></div><div class="swd-pad"><span>3V3</span></div>'
@@ -979,19 +943,26 @@
       + '</div>'
       + '</div></div>';
 
+    if (labelLayer) labelLayer.innerHTML = labels;
+
     updateBoardLedsOnly(host, neoOn, neoCol, rgbOn, rgbCol);
     applyBoardTransform(false);
 
-    $$('[data-pad]', host).forEach(function (g) {
-      g.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        var name = g.getAttribute('data-pad');
-        if (PINS_META[name]) {
-          selectPin(name);
-          activateTab('xmao');
-        }
+    function wirePadClick(root) {
+      $$('[data-pad]', root).forEach(function (g) {
+        g.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var name = g.getAttribute('data-pad');
+          if (PINS_META[name]) {
+            selectPin(name);
+            activateTab('xmao');
+          }
+        });
       });
-    });
+    }
+    wirePadClick(host);
+    if (labelLayer) wirePadClick(labelLayer);
+
     $$('[data-light-click]', host).forEach(function (g) {
       g.addEventListener('click', function (ev) {
         ev.stopPropagation();
@@ -1634,6 +1605,7 @@
   }
   function loadExample(ex) {
     setCode(ex.content, ex.file, null);
+    notifyResetFile(ex.file);
     renderExplorer();
     logLine('[example] loaded ' + ex.file + ' — ' + ex.title, 'sys');
     if (window.innerWidth <= 900) setMobileView('code');
@@ -1840,10 +1812,10 @@
 
   function doNew() {
     setCode('Setup {\n  println("S6F0M on XIAO RP2040")\n  neo(0, 200, 255)\n}\n\nForever {\n  blinkled(1, 200, 800)\n}\n', 'untitled.mfbs', null);
+    notifyResetFile('untitled.mfbs');
     renderExplorer();
-    scheduleAutosave();
     scheduleCheck();
-    logLine('[file] new untitled.mfbs', 'sys');
+    logLine('[file] new untitled.mfbs (unsaved)', 'sys');
   }
   async function doOpen() {
     if (!hasHost) return;
@@ -1860,7 +1832,7 @@
   async function doSave(saveAs) {
     if (!hasHost) return;
     try {
-      var r = await hostCall('save', { content: codeEl.value, name: state.name, saveAs: !!saveAs });
+      var r = await hostCall('save', { content: codeEl.value, name: state.name, saveAs: !!saveAs, hasPath: !!state.path });
       if (!r || r.canceled) return;
       if (r.error) { logLine('[save] ' + r.error, 'err'); return; }
       state.name = r.name; state.path = r.path; state.dirty = false;
@@ -2060,7 +2032,7 @@
   function showConvertResult(r) {
     if (r.error) { openModal({ title: 'Convert Error', body: '<div class="m-note err">' + esc(r.error) + '</div>' }); return; }
     var warn = (r.warnings && r.warnings.length) ? '<div class="m-note">' + esc(r.warnings.join(' · ')) + '</div>' : '';
-    var actions = [{ label: 'Insert in editor', onClick: function () { setCode(r.source, r.is_sketch ? 'sketch.mfbs' : r.fog_name + '.mfbs', null); scheduleCheck(); } }];
+    var actions = [{ label: 'Insert in editor', onClick: function () { setCode(r.source, r.is_sketch ? 'sketch.mfbs' : r.fog_name + '.mfbs', null); notifyResetFile(r.is_sketch ? 'sketch.mfbs' : r.fog_name + '.mfbs'); scheduleCheck(); } }];
     if (!r.is_sketch) actions.push({ label: 'Save Fog', primary: true, onClick: function () {
       hostCall('save_fog', { name: r.fog_name, source: r.source }).then(function (sr) {
         if (sr && sr.path) { logLine('[convert] saved ' + sr.path, 'ok'); loadCatalog(); }
@@ -2214,7 +2186,7 @@
       ['F1', 'Shortcuts'],
       ['Esc', 'Close dialog / menu']
     ];
-    openModal({ title: 'Keyboard Shortcuts', sub: 's6f0m workbench v0.2.3', body: rows.map(function (r) { return '<div class="m-kv"><span class="k">' + esc(r[1]) + '</span><span class="v"><kbd>' + esc(r[0]) + '</kbd></span></div>'; }).join('') });
+    openModal({ title: 'Keyboard Shortcuts', sub: 's6f0m workbench v0.2.4', body: rows.map(function (r) { return '<div class="m-kv"><span class="k">' + esc(r[1]) + '</span><span class="v"><kbd>' + esc(r[0]) + '</kbd></span></div>'; }).join('') });
   }
   function showDocsModal() {
     var tabs = {
@@ -2237,7 +2209,7 @@
         + '<div class="m-kv"><span class="k">Rate Limits</span><span class="v">Pins: 100 ms / 8 per s · I2S: 150 ms · Poll: 180 ms</span></div>'
         + '<div class="m-kv"><span class="k">Runtime Limits</span><span class="v">200 fn budget · 48 globals · 12×32 lists · 768 B static strings</span></div>'
         + '<div class="m-kv"><span class="k">Flash Layout</span><span class="v">RP2040 runtime 0x0..0x1FFFF · bytecode at 0x20000</span></div>',
-      About: '<div class="m-kv"><span class="k">Workbench</span><span class="v">v0.2.3 (CAD 3D XIAO · Pin I/O · PIO1 I2S)</span></div>'
+      About: '<div class="m-kv"><span class="k">Workbench</span><span class="v">v0.2.4 (Minimal 3D · Saved-only reload)</span></div>'
         + '<div class="m-kv"><span class="k">Embedded Examples</span><span class="v">' + state.examples.length + ' integrated offline</span></div>'
         + '<div class="m-kv"><span class="k">Embedded Fogs</span><span class="v">' + state.fogs.length + ' integrated offline</span></div>'
         + '<div class="m-kv"><span class="k">External Network</span><span class="v">None — 100% self-contained</span></div>'
@@ -2380,7 +2352,7 @@
     switch (action) {
       case 'run': runSim(false); break;
       case 'halt': logLine('[halt] simulation stopped', 'warn'); setExec('', 'HALTED'); break;
-      case 'step': logLine('[step] simulation runs full Pool passes in v0.2.3', 'hw'); break;
+      case 'step': logLine('[step] simulation runs full Pool passes in v0.2.4', 'hw'); break;
       case 'reset': runSim(false); break;
       case 'save': doSave(false); break;
       case 'save_as': doSave(true); break;
@@ -2513,7 +2485,7 @@
         if (state.boardView === 'front') { state.boardRx = 0; state.boardRy = 0; }
         else if (state.boardView === 'back') { state.boardRx = 0; state.boardRy = 180; }
         else if (state.boardView === 'side') { state.boardRx = 8; state.boardRy = -84; }
-        else { state.boardRx = 18; state.boardRy = -26; state.boardZoom = 1; }
+        else { state.boardRx = 22; state.boardRy = -30; state.boardZoom = 1; }
         $$('[data-bview]').forEach(function (x) { x.classList.toggle('active', x === b); });
         applyBoardTransform(true);
       });
@@ -2573,7 +2545,7 @@
       }, { passive: false });
       stage.addEventListener('dblclick', function () {
         stopBoardMotion();
-        state.boardView = 'tilt'; state.boardRx = 18; state.boardRy = -26; state.boardZoom = 1;
+        state.boardView = 'tilt'; state.boardRx = 22; state.boardRy = -30; state.boardZoom = 1;
         $$('[data-bview]').forEach(function (x) { x.classList.toggle('active', x.getAttribute('data-bview') === 'tilt'); });
         applyBoardTransform(true);
       });
@@ -2614,8 +2586,8 @@
     syncFlashGuard();
 
     if (BOOT.tab) activateTab(BOOT.tab);
-    logLine('S6F0M Workbench v0.2.3 · ' + (isDesktop ? 'Desktop Rust Host' : isAndroid ? 'Android Rust JNI' : 'Standalone Preview'), 'sys');
-    logLine('CAD 3D XIAO + Rate-limited Pin I/O (4-slot burst queue) + PIO1 I2S ready. All assets embedded offline.', 'hw');
+    logLine('S6F0M Workbench v0.2.4 · ' + (isDesktop ? 'Desktop Rust Host' : isAndroid ? 'Android Rust JNI' : 'Standalone Preview'), 'sys');
+    logLine('Minimal solid-depth 3D XIAO + saved-only project reload + Pin I/O + PIO1 I2S ready.', 'hw');
 
     await loadCatalog();
     refreshBoards(false);

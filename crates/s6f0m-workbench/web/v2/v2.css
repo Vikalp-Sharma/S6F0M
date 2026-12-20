@@ -872,7 +872,7 @@ kbd {
 }
 
 /* ==================================================================
-   v0.2.3 — CAD-Grade 3D XIAO RP2040, Tight Above-the-Fold Deck & I2S
+   v0.2.4 — Minimal Solid-Depth 3D XIAO RP2040 + 2D Projected Labels
    ================================================================== */
 .board-stage {
   height: 248px;
@@ -882,13 +882,40 @@ kbd {
   padding: 6px 10px;
 }
 .board-3d {
+  position: relative; width: 100%; height: 100%;
+  display: flex; align-items: center; justify-content: center;
   transform-style: preserve-3d;
   -webkit-transform-style: preserve-3d;
+  z-index: 1;
 }
 .board-aura {
-  width: 240px; height: 240px; filter: blur(44px);
-  z-index: 0; transform: translateZ(-20px);
+  width: 220px; height: 220px; filter: blur(48px);
+  z-index: 0; transform: translateZ(-28px);
 }
+.board-labels {
+  position: absolute; inset: 0; z-index: 4;
+  pointer-events: none; overflow: hidden;
+  transition: opacity 160ms var(--ease);
+}
+.board-labels.edge-hide { opacity: 0; }
+.pin-lbl {
+  position: absolute; left: 50%; top: 50%;
+  display: inline-flex; align-items: center; gap: 3px;
+  font-family: var(--mono); font-size: 9px; font-weight: 700;
+  color: #9FB0C8; white-space: nowrap; cursor: pointer;
+  pointer-events: auto;
+  text-shadow: 0 1px 4px rgba(0,0,0,0.95);
+  will-change: transform;
+  padding: 1px 2px; border-radius: 3px;
+  transition: color 110ms var(--ease);
+}
+.pin-lbl.smooth { transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), color 110ms var(--ease); }
+.pin-lbl:hover, .pin-lbl.selected { color: #F8FAFC; }
+.pin-lbl.selected { text-shadow: 0 0 8px rgba(147,197,253,0.75); }
+.pin-lbl.m-in { color: #6EE7B7; }
+.pin-lbl.m-out { color: #FCD34D; }
+.pin-lbl.m-i2s { color: #DDD6FE; }
+.pin-lbl.board-hidden { pointer-events: none; }
 .board-hint {
   position: absolute; right: 9px; bottom: 6px; z-index: 6;
   font-family: var(--mono); font-size: 9px; color: var(--mute);
@@ -897,314 +924,234 @@ kbd {
   padding: 2px 6px; border-radius: 4px;
 }
 .xiao-scene {
-  position: relative; width: 310px; height: 230px;
+  position: relative; width: 138px; height: 188px;
   display: flex; align-items: center; justify-content: center;
   transform-style: preserve-3d;
   will-change: transform;
-  --sx: 35%; --sy: 25%;
 }
 .xiao-scene.smooth { transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1); }
 
+/* Solid machined 18px-thick PCB slab */
 .xiao-pcb {
-  position: relative; width: 142px; height: 196px;
+  position: relative; width: 138px; height: 188px;
   transform-style: preserve-3d;
 }
+.xiao-shadow {
+  position: absolute; inset: 4px 2px -6px; border-radius: 16px;
+  background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.38) 58%, transparent 78%);
+  transform: translateZ(-24px); filter: blur(8px); pointer-events: none;
+}
 .xiao-face {
-  position: absolute; inset: 0; border-radius: 12px;
+  position: absolute; inset: 0; border-radius: 11px;
   transform-style: preserve-3d;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
 .xiao-front {
-  transform: translateZ(6.5px);
-  background:
-    radial-gradient(ellipse 95% 75% at var(--sx) var(--sy), rgba(147,197,253,0.095), transparent 56%),
-    linear-gradient(158deg, #171E28 0%, #0D1117 52%, #080B10 100%);
-  border: 1.4px solid #39465B;
+  transform: translateZ(9px);
+  background: linear-gradient(160deg, #171D27 0%, #0D1118 58%, #090C11 100%);
+  border: 1px solid #364256;
   box-shadow:
-    inset 0 1px 0 rgba(255,255,255,0.16),
-    inset 0 -1px 0 rgba(0,0,0,0.8),
-    inset 0 0 0 1.5px rgba(184,155,94,0.1);
+    inset 0 1px 0 rgba(255,255,255,0.14),
+    inset 0 -1px 0 rgba(0,0,0,0.72);
 }
 .xiao-back {
-  transform: rotateY(180deg) translateZ(6.5px);
-  background:
-    radial-gradient(ellipse 90% 70% at var(--sx) var(--sy), rgba(147,197,253,0.07), transparent 56%),
-    repeating-linear-gradient(-45deg, rgba(255,255,255,0.014) 0px, rgba(255,255,255,0.014) 2px, transparent 2px, transparent 7px),
-    linear-gradient(160deg, #151B24 0%, #0A0D13 100%);
-  border: 1.4px solid #323E52;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), inset 0 0 0 1.5px rgba(184,155,94,0.09);
+  transform: rotateY(180deg) translateZ(9px);
+  background: linear-gradient(160deg, #141922 0%, #0A0D13 100%);
+  border: 1px solid #2E384A;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.1);
   display: flex; flex-direction: column; align-items: center; justify-content: space-between;
-  padding: 20px 14px 14px;
+  padding: 26px 14px 16px;
 }
 
-/* FR4 Multi-Layer Core Edges (exposed copper mid-plane + castellations) */
+/* 18px-thick solid PCB core edges with minimal gold castellation bands */
 .xiao-edge {
   position: absolute;
-  box-shadow: inset 0 0 2px rgba(0,0,0,0.8);
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
+  box-shadow: inset 0 0 3px rgba(0,0,0,0.65);
 }
 .xiao-edge.left, .xiao-edge.right {
-  width: 13px; height: 174px; top: 11px;
-  background:
-    repeating-linear-gradient(180deg, transparent 0px, transparent 10px, #DFC27D 10px, #B69043 16px, transparent 16px, transparent 22px),
-    linear-gradient(90deg, #141922 0%, #242E3E 40%, #9E7B3A 48%, #9E7B3A 52%, #242E3E 60%, #11161E 100%);
+  width: 18px; height: 166px; top: 11px;
+  background: linear-gradient(90deg, #1B2330 0%, #2B3648 44%, #3D4B63 50%, #252F3F 56%, #141A24 100%);
 }
-.xiao-edge.left { left: -6.5px; transform: rotateY(-90deg); }
-.xiao-edge.right { right: -6.5px; transform: rotateY(90deg); }
+.xiao-edge.left::after, .xiao-edge.right::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 15px; height: 142px;
+  background: repeating-linear-gradient(180deg,
+    #EAD190 0px, #B49043 10px, transparent 10px, transparent 22px);
+}
+.xiao-edge.left { left: -9px; transform: rotateY(-90deg); }
+.xiao-edge.right { right: -9px; transform: rotateY(90deg); }
 .xiao-edge.top, .xiao-edge.bottom {
-  width: 118px; height: 13px; left: 12px;
-  background: linear-gradient(180deg, #151A24 0%, #263142 40%, #8C6E34 48%, #8C6E34 52%, #263142 60%, #10141C 100%);
+  width: 116px; height: 18px; left: 11px;
+  background: linear-gradient(180deg, #1E2735 0%, #344156 48%, #222B3B 54%, #131822 100%);
 }
-.xiao-edge.top { top: -6.5px; transform: rotateX(90deg); }
-.xiao-edge.bottom { bottom: -6.5px; transform: rotateX(-90deg); }
+.xiao-edge.top { top: -9px; transform: rotateX(90deg); }
+.xiao-edge.bottom { bottom: -9px; transform: rotateX(-90deg); }
 
-/* Copper trace SVG overlay */
-.xiao-trace-svg {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  border-radius: 11px; pointer-events: none; z-index: 0;
-}
+/* Reusable true-3D prism side walls (flush down from top face z=0 to base z=-h) */
+.prism { position: absolute; transform-style: preserve-3d; }
+.prism-top { position: absolute; inset: 0; }
+.pw { position: absolute; pointer-events: none; }
+.pw.t { left: 0; top: 0; width: 100%; transform-origin: center top; transform: rotateX(-90deg); }
+.pw.b { left: 0; bottom: 0; width: 100%; transform-origin: center bottom; transform: rotateX(90deg); }
+.pw.l { left: 0; top: 0; height: 100%; transform-origin: left center; transform: rotateY(90deg); }
+.pw.r { right: 0; top: 0; height: 100%; transform-origin: right center; transform: rotateY(-90deg); }
 
-/* Extruded Chamfered Brushed-Titanium USB-C Shell (visible front, side & back) */
+/* 16px-tall extruded brushed-aluminum USB-C shell */
 .xiao-usbc {
-  position: absolute; left: 33px; top: -14px; width: 76px; height: 29px;
-  transform: translateZ(7px); transform-style: preserve-3d;
+  left: 34px; top: -11px; width: 70px; height: 26px;
+  transform: translateZ(16px);
 }
-.usbc-top {
-  position: absolute; inset: 0; border-radius: 5px 5px 3px 3px;
-  background:
-    linear-gradient(90deg, #4B5563 0%, #AEB8C6 16%, #E2E8F0 30%, #7C8798 52%, #CBD5E1 78%, #475569 100%);
-  border: 1px solid #2A3240;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -2px 3px rgba(0,0,0,0.45), 0 4px 10px rgba(0,0,0,0.7);
-  display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 2px; gap: 3px;
+.xiao-usbc .prism-top {
+  border-radius: 4px 4px 2px 2px;
+  background: linear-gradient(90deg, #525D6E 0%, #CBD5E1 22%, #F1F5F9 36%, #8894A6 56%, #CBD5E1 80%, #4B5563 100%);
+  border: 1px solid #303949;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -2px 3px rgba(0,0,0,0.35);
+  display: flex; align-items: flex-start; justify-content: center; padding-top: 3px;
 }
 .usbc-slot {
-  width: 52px; height: 5px; border-radius: 2px;
-  background: linear-gradient(180deg, #040507, #151922);
-  box-shadow: inset 0 1.5px 2px rgba(0,0,0,0.95);
+  width: 44px; height: 4px; border-radius: 2px;
+  background: #05070A; box-shadow: inset 0 1px 2px rgba(0,0,0,0.95);
+  transform: translateZ(0.6px);
 }
-.usbc-pins {
-  width: 50px; height: 2.5px; border-radius: 1px;
-  background: repeating-linear-gradient(90deg, #D4B473 0px, #D4B473 2px, transparent 2px, transparent 4px);
-  opacity: 0.72;
-}
-.usbc-front {
-  position: absolute; left: 2px; right: 2px; top: 0; height: 15px;
-  transform-origin: top; transform: rotateX(-90deg);
-  background: linear-gradient(180deg, #8A95A5, #3B4454);
-  border: 1px solid #2A3240; border-radius: 4px;
+.xiao-usbc .pw.t, .xiao-usbc .pw.b { height: 16px; }
+.xiao-usbc .pw.l, .xiao-usbc .pw.r { width: 16px; }
+.xiao-usbc .pw.t {
+  background: linear-gradient(180deg, #9AA6B8 0%, #4D586B 100%);
+  border: 1px solid #2A3240; border-radius: 3px;
   display: flex; align-items: center; justify-content: center;
 }
-.usbc-front::after {
-  content: ''; width: 52px; height: 7px; border-radius: 4px;
-  background: #040507; border: 1.2px solid #9AA5B4;
-  box-shadow: inset 0 0 0 1px #D4B473;
+.xiao-usbc .pw.t::after {
+  content: ''; width: 46px; height: 6px; border-radius: 4px;
+  background: #05070A; border: 1.2px solid #B6C2D4;
 }
-.usbc-side {
-  position: absolute; top: 0; width: 14px; height: 29px;
-  background: linear-gradient(90deg, #64748B, #CBD5E1 48%, #334155);
-  border: 0.8px solid #1E2530;
-}
-.usbc-side.l { left: -7px; transform: translateZ(-7px) rotateY(-90deg); }
-.usbc-side.r { right: -7px; transform: translateZ(-7px) rotateY(90deg); }
+.xiao-usbc .pw.b { background: linear-gradient(180deg, #475569 0%, #1E2530 100%); border: 0.8px solid #1E2530; }
+.xiao-usbc .pw.l { background: linear-gradient(90deg, #475569, #CBD5E1 55%, #334155); border: 0.8px solid #262E3D; }
+.xiao-usbc .pw.r { background: linear-gradient(90deg, #334155, #CBD5E1 45%, #475569); border: 0.8px solid #262E3D; }
 .usbc-back-plate {
-  position: absolute; left: 33px; top: -13px; width: 76px; height: 26px;
-  border-radius: 5px 5px 3px 3px;
+  position: absolute; left: 34px; top: -11px; width: 70px; height: 22px;
+  border-radius: 4px 4px 2px 2px;
   background: linear-gradient(90deg, #4B5563 0%, #94A0B2 30%, #CBD5E1 52%, #64748B 82%, #334155 100%);
   border: 1px solid #2A3240;
-  box-shadow: 0 3px 8px rgba(0,0,0,0.65);
 }
 
-/* Tactile dome micro-switches (BOOT / RST) */
+/* Minimal 4.5px-tall extruded BOOT / RST tactile dots */
 .xiao-btn {
-  position: absolute; top: 21px; width: 17px; height: 22px; border-radius: 3px;
-  transform: translateZ(3.5px);
-  background: linear-gradient(180deg, #3A4354, #1A202B 70%, #0F131A);
-  border: 1px solid #64748B;
-  box-shadow: 0 3px 6px rgba(0,0,0,0.75), inset 0 1px 0 rgba(255,255,255,0.28);
+  top: 24px; width: 14px; height: 14px;
+  transform: translateZ(4.5px);
+}
+.xiao-btn.boot { left: 16px; }
+.xiao-btn.rst { right: 16px; }
+.xiao-btn .prism-top {
+  border-radius: 3px;
+  background: linear-gradient(180deg, #394252, #1D2430);
+  border: 0.8px solid #5D6A80;
   display: flex; align-items: center; justify-content: center;
 }
-.xiao-btn.boot { left: 15px; }
-.xiao-btn.rst { right: 15px; }
-.xiao-btn::before {
-  content: ''; width: 10px; height: 10px; border-radius: 99px;
-  background: radial-gradient(circle at 34% 28%, #FFFFFF, #94A3B8 62%, #334155);
-  border: 0.6px solid #1E242E;
-  box-shadow: 0 1.5px 2.5px rgba(0,0,0,0.85);
+.xiao-btn .prism-top::after {
+  content: ''; width: 7px; height: 7px; border-radius: 99px;
+  background: radial-gradient(circle at 35% 30%, #F8FAFC, #8B98AB 70%, #334155);
 }
-.xiao-btn span {
-  position: absolute; bottom: -10px; font-family: var(--mono); font-size: 6px;
-  color: #8E9CB2; font-weight: 700; letter-spacing: 0.04em;
-}
+.xiao-btn .pw.t, .xiao-btn .pw.b { height: 4.5px; background: #141923; border: 0.4px solid #303A4B; }
+.xiao-btn .pw.l, .xiao-btn .pw.r { width: 4.5px; background: #0E121A; border: 0.4px solid #2B3444; }
 
-/* WS2812B-2020 NeoPixel ceramic package + light splash */
-.xiao-neo-splash {
-  position: absolute; left: 32px; top: 0; width: 78px; height: 78px;
-  border-radius: 99px; pointer-events: none; opacity: 0; filter: blur(12px);
-  transition: opacity 160ms, background-color 160ms;
-  transform: translateZ(1px);
-}
+/* Minimal 5.5px-tall extruded NeoPixel housing */
 .xiao-neo {
-  position: absolute; left: 56px; top: 22px; width: 30px; height: 30px; border-radius: 4px;
-  transform: translateZ(4.5px); cursor: pointer;
-  background: linear-gradient(155deg, #CBD5E1 0%, #64748B 30%, #1F2633 100%);
-  padding: 2.5px;
+  left: 57px; top: 24px; width: 24px; height: 24px;
+  transform: translateZ(5.5px); cursor: pointer;
+}
+.xiao-neo .prism-top {
+  border-radius: 4px;
+  background: linear-gradient(155deg, #CBD5E1 0%, #64748B 36%, #242C3B 100%);
   border: 1px solid #94A3B8;
-  box-shadow: 0 4px 10px rgba(0,0,0,0.75), inset 0 1px 0 rgba(255,255,255,0.65);
-  display: flex; align-items: center; justify-content: center;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.65);
 }
-.xiao-neo:hover { filter: brightness(1.15); }
-.xiao-neo-cavity {
-  width: 100%; height: 100%; border-radius: 2.5px; background: #141923;
-  box-shadow: inset 0 1px 3px rgba(0,0,0,0.9);
-  display: flex; align-items: center; justify-content: center;
+.xiao-neo .prism-top::before {
+  content: ''; position: absolute; inset: 3px; border-radius: 2.5px;
+  background: #10151D; box-shadow: inset 0 1px 2px rgba(0,0,0,0.9);
 }
+.xiao-neo .prism-top:hover { filter: brightness(1.14); }
 .xiao-neo-dome {
-  width: 16px; height: 16px; border-radius: 99px;
-  background-color: #161B24;
-  background-image: radial-gradient(circle at 32% 28%, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.2) 26%, transparent 56%);
-  border: 0.9px solid rgba(255,255,255,0.22);
+  position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; border-radius: 99px;
+  transform: translate(-50%, -50%);
+  background-color: #161C26;
+  background-image: radial-gradient(circle at 32% 28%, rgba(255,255,255,0.78) 0%, rgba(255,255,255,0.16) 28%, transparent 58%);
+  border: 0.8px solid rgba(255,255,255,0.22);
   transition: background-color 120ms, box-shadow 140ms;
 }
-.xiao-neo-lbl {
-  position: absolute; bottom: -9.5px; font-family: var(--mono); font-size: 5.5px;
-  color: #9AA7BC; letter-spacing: 0.06em; font-weight: 700;
-}
+.xiao-neo .pw.t, .xiao-neo .pw.b { height: 5.5px; background: linear-gradient(180deg, #64748B, #1E2530); }
+.xiao-neo .pw.l, .xiao-neo .pw.r { width: 5.5px; background: linear-gradient(90deg, #475569, #1E2530); }
 
-/* RP2040 QFN-56 with 56 silver perimeter solder lands */
-.xiao-mcu-frame {
-  position: absolute; left: 37px; top: 68px; width: 68px; height: 68px;
-  transform: translateZ(1.5px); transform-style: preserve-3d;
-  background:
-    repeating-linear-gradient(90deg, transparent 0px, transparent 2px, #CBD5E1 2px, #94A3B8 4px, transparent 4px, transparent 5px) top / 56px 4px no-repeat,
-    repeating-linear-gradient(90deg, transparent 0px, transparent 2px, #CBD5E1 2px, #94A3B8 4px, transparent 4px, transparent 5px) bottom / 56px 4px no-repeat,
-    repeating-linear-gradient(180deg, transparent 0px, transparent 2px, #CBD5E1 2px, #94A3B8 4px, transparent 4px, transparent 5px) left / 4px 56px no-repeat,
-    repeating-linear-gradient(180deg, transparent 0px, transparent 2px, #CBD5E1 2px, #94A3B8 4px, transparent 4px, transparent 5px) right / 4px 56px no-repeat;
-  background-position: 6px 0, 6px 100%, 0 6px, 100% 6px;
-  display: flex; align-items: center; justify-content: center;
-}
+/* Minimal 7px-tall extruded RP2040 die block */
 .xiao-mcu {
-  position: relative; width: 60px; height: 60px; border-radius: 4px;
-  transform: translateZ(4px);
-  background:
-    radial-gradient(circle at var(--sx) var(--sy), rgba(255,255,255,0.08), transparent 60%),
-    linear-gradient(148deg, #242934 0%, #0E1116 55%, #07080B 100%);
-  border: 1px solid #3C4659;
-  box-shadow: 0 5px 12px rgba(0,0,0,0.88), inset 0 1px 0 rgba(255,255,255,0.18);
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  left: 41px; top: 68px; width: 56px; height: 56px;
+  transform: translateZ(7px);
 }
-.xiao-mcu::before {
-  content: ''; position: absolute; left: 5px; top: 5px; width: 4px; height: 4px;
-  border-radius: 99px; background: #94A3B8; box-shadow: inset 0 1px 1px rgba(0,0,0,0.6);
-}
-.xiao-mcu b { font-family: var(--display); font-size: 10px; color: #DCE5F2; letter-spacing: 0.05em; }
-.xiao-mcu small { font-family: var(--mono); font-size: 5.5px; color: #7C889C; margin-top: 1px; letter-spacing: 0.04em; }
-
-/* Crystal, 2MB QSPI Flash, SOT-23 LDO & 0402 SMD passives */
-.xiao-xtal {
-  position: absolute; left: 20px; top: 144px; width: 25px; height: 15px; border-radius: 2px;
-  transform: translateZ(3.5px);
-  background: linear-gradient(145deg, #CBD5E1, #64748B 55%, #334155);
-  border: 0.8px solid #94A3B8;
-  box-shadow: 0 3px 6px rgba(0,0,0,0.75), inset 0 1px 0 rgba(255,255,255,0.6);
+.xiao-mcu .prism-top {
+  border-radius: 3px;
+  background: linear-gradient(148deg, #272E3B 0%, #12161E 58%, #090C10 100%);
+  border: 1px solid #424E63;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.2);
   display: flex; align-items: center; justify-content: center;
-  font-family: var(--mono); font-size: 4.8px; font-weight: 700; color: #1E293B;
 }
-.xiao-flash {
-  position: absolute; left: 56px; top: 142px; width: 29px; height: 21px; border-radius: 2px;
-  transform: translateZ(3.5px);
-  background: linear-gradient(145deg, #212733, #0A0D12);
-  border: 0.8px solid #3D4759;
-  box-shadow: 0 3px 6px rgba(0,0,0,0.78),
-    -2px 0 0 -0.5px #94A3B8, 2px 0 0 -0.5px #94A3B8;
-  display: flex; align-items: center; justify-content: center;
-  font-family: var(--mono); font-size: 5.5px; color: #7C889C; font-weight: 700;
+.xiao-mcu .prism-top::before {
+  content: ''; position: absolute; left: 5px; top: 5px; width: 3.5px; height: 3.5px;
+  border-radius: 99px; background: #64748B;
 }
-.xiao-ldo {
-  position: absolute; right: 20px; top: 144px; width: 15px; height: 11px; border-radius: 1.5px;
-  transform: translateZ(3px);
-  background: #141923; border: 0.7px solid #475569;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.75), 0 -2px 0 -0.5px #CBD5E1, 0 2px 0 -0.5px #CBD5E1;
-}
-.xiao-pwr-led {
-  position: absolute; left: 32px; bottom: 13px; width: 6px; height: 9px; border-radius: 1px;
-  transform: translateZ(2.5px);
-  background: #22C55E; box-shadow: 0 0 8px rgba(34,197,94,0.85), inset 0 0 2px #DCFCE7;
-}
-.xiao-smd {
-  position: absolute; width: 7px; height: 4px; border-radius: 0.8px;
-  transform: translateZ(2px);
-  background: linear-gradient(90deg, #CBD5E1 0%, #CBD5E1 24%, #92623A 26%, #92623A 74%, #CBD5E1 76%, #CBD5E1 100%);
-  box-shadow: 0 1px 2px rgba(0,0,0,0.7);
-}
-.xiao-smd.r { background: linear-gradient(90deg, #CBD5E1 0%, #CBD5E1 22%, #1E293B 24%, #1E293B 76%, #CBD5E1 78%, #CBD5E1 100%); }
+.xiao-mcu b { font-family: var(--display); font-size: 9px; color: #DCE5F2; letter-spacing: 0.08em; transform: translateZ(0.8px); }
+.xiao-mcu .pw.t, .xiao-mcu .pw.b { height: 7px; background: linear-gradient(180deg, #2B3444, #0C1016); border: 0.5px solid #1B222E; }
+.xiao-mcu .pw.l, .xiao-mcu .pw.r { width: 7px; background: linear-gradient(90deg, #242C3A, #0B0E14); border: 0.5px solid #1B222E; }
 
-/* Onboard 3-in-1 RGB LED */
-.xiao-rgb-splash {
-  position: absolute; left: 46px; bottom: -2px; width: 50px; height: 40px;
-  border-radius: 99px; pointer-events: none; opacity: 0; filter: blur(10px);
-  transition: opacity 160ms, background-color 160ms;
-  transform: translateZ(1px);
-}
+/* Minimal 4.5px-tall extruded RGB LED lens bar */
 .xiao-rgb {
-  position: absolute; left: 54px; bottom: 10px; width: 34px; height: 14px; border-radius: 3px;
-  transform: translateZ(3.5px); cursor: pointer;
-  background: linear-gradient(180deg, #323B4D, #171D27);
-  border: 1px solid #64748B;
-  box-shadow: 0 3px 7px rgba(0,0,0,0.75), inset 0 1px 0 rgba(255,255,255,0.25);
+  left: 55px; bottom: 18px; width: 28px; height: 12px;
+  transform: translateZ(4.5px); cursor: pointer;
+}
+.xiao-rgb .prism-top {
+  border-radius: 3px;
+  background: linear-gradient(180deg, #323C4E, #161C26);
+  border: 0.9px solid #64748B;
   display: flex; align-items: center; justify-content: center;
 }
-.xiao-rgb:hover { border-color: #E2E8F0; }
+.xiao-rgb .prism-top:hover { border-color: #E2E8F0; }
 .xiao-rgb-lens {
-  width: 14px; height: 8px; border-radius: 3px;
-  background-color: #11161F;
-  background-image: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.72), transparent 58%);
-  border: 0.8px solid rgba(255,255,255,0.2);
+  width: 14px; height: 6px; border-radius: 2.5px;
+  background-color: #141A24;
+  background-image: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.68), transparent 58%);
+  border: 0.7px solid rgba(255,255,255,0.18);
+  transition: background-color 120ms, box-shadow 140ms;
 }
-.xiao-rgb-lbl {
-  position: absolute; right: -22px; font-family: var(--mono); font-size: 5.5px; color: #9AA7BC; font-weight: 700;
-}
+.xiao-rgb .pw.t, .xiao-rgb .pw.b { height: 4.5px; background: #141A24; border: 0.4px solid #303B4D; }
+.xiao-rgb .pw.l, .xiao-rgb .pw.r { width: 4.5px; background: #0E131B; border: 0.4px solid #2A3343; }
 
-/* 3D Castellated edge pads — raised above board plane so labels never clip! */
+/* Minimal gold castellated edge pads (matching 18px PCB edge wraps) */
 .pad3d {
-  position: absolute; width: 20px; height: 12.5px; border-radius: 2.5px;
-  transform: translateZ(4.5px); cursor: pointer;
-  background: linear-gradient(180deg, #ECD292 0%, #C29C4D 50%, #8C6D2E 100%);
-  border: 1px solid #694F1C;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.78), inset 0 1px 0 rgba(255,255,255,0.58);
+  position: absolute; width: 16px; height: 10px; border-radius: 2px;
+  transform: translateZ(1.5px); cursor: pointer;
+  background: linear-gradient(180deg, #EAD190 0%, #BD9748 56%, #8C6D2E 100%);
+  border: 0.8px solid #654C1A;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.75), inset 0 1px 0 rgba(255,255,255,0.52);
   display: flex; align-items: center; justify-content: center;
   transition: box-shadow 120ms var(--ease), filter 120ms;
 }
 .pad3d::after {
-  content: ''; width: 5.5px; height: 5.5px; border-radius: 99px;
-  background: #080A0F; box-shadow: inset 0 1px 2px rgba(0,0,0,0.95);
+  content: ''; width: 4.5px; height: 4.5px; border-radius: 99px;
+  background: #080A0F;
 }
-.pad3d.L { left: -9px; }
-.pad3d.R { right: -9px; }
-.pad3d:hover { filter: brightness(1.18); }
-.pad3d.selected { box-shadow: 0 0 0 2px var(--ice), 0 0 12px rgba(147,197,253,0.7), 0 3px 6px rgba(0,0,0,0.8); }
-.pad3d.m-in { box-shadow: 0 0 0 2px #34D399, 0 0 10px rgba(52,211,153,0.6); }
+.pad3d.L { left: -6px; }
+.pad3d.R { right: -6px; }
+.pad3d:hover { filter: brightness(1.16); }
+.pad3d.selected { box-shadow: 0 0 0 1.8px var(--ice), 0 0 10px rgba(147,197,253,0.75); }
+.pad3d.m-in { box-shadow: 0 0 0 1.8px #34D399, 0 0 9px rgba(52,211,153,0.65); }
 .pad3d.m-in::after { background: #34D399; }
 .pad3d.m-in.is-lo::after { background: #0E3F2F; }
-.pad3d.m-out { box-shadow: 0 0 0 2px #F59E0B, 0 0 12px rgba(245,158,11,calc(0.22 + var(--vfrac, 0) * 0.72)); }
+.pad3d.m-out { box-shadow: 0 0 0 1.8px #F59E0B, 0 0 10px rgba(245,158,11,calc(0.25 + var(--vfrac, 0) * 0.7)); }
 .pad3d.m-out::after { background: #FBBF24; }
-.pad3d.m-i2s { box-shadow: 0 0 0 2px #A78BFA, 0 0 12px rgba(167,139,250,0.65); }
+.pad3d.m-i2s { box-shadow: 0 0 0 1.8px #A78BFA, 0 0 10px rgba(167,139,250,0.65); }
 .pad3d.m-i2s::after { background: #C4B5FD; }
 .pad3d.pwr-5v::after { background: #F87171; }
 .pad3d.pwr-3v::after { background: #FBBF24; }
 .pad3d.pwr-gnd::after { background: #334155; }
 
-.pad-tag {
-  position: absolute; top: -1px; font-family: var(--mono); font-size: 9px; font-weight: 700;
-  color: #B4C0D2; white-space: nowrap; pointer-events: none;
-  display: inline-flex; align-items: center; gap: 3px;
-  text-shadow: 0 1px 3px rgba(0,0,0,0.95);
-  transform: translateZ(3px);
-}
-.pad3d.L .pad-tag { right: 25px; }
-.pad3d.R .pad-tag { left: 25px; }
-.pad3d.selected .pad-tag, .pad3d.m-in .pad-tag, .pad3d.m-out .pad-tag, .pad3d.m-i2s .pad-tag { color: #F8FAFC; }
 .pad-pill {
   font-size: 7.5px; padding: 0 3.5px; border-radius: 3px; line-height: 12px;
   border: 1px solid rgba(255,255,255,0.16); background: rgba(9,13,19,0.92);
@@ -1213,38 +1160,24 @@ kbd {
 .pad-pill.out { color: #FCD34D; border-color: rgba(245,158,11,0.5); }
 .pad-pill.i2s { color: #DDD6FE; border-color: rgba(167,139,250,0.5); }
 
-/* Back face pads + mirrored gold castellations */
-.back-edge-pad {
-  position: absolute; width: 13px; height: 11px; border-radius: 2px;
-  background: linear-gradient(180deg, #E7CA84, #B59142 65%, #846526);
-  border: 0.7px solid #5F4718;
-  display: flex; align-items: center;
-}
-.back-edge-pad.L { left: -5px; }
-.back-edge-pad.R { right: -5px; }
-.back-edge-pad span {
-  position: absolute; font-family: var(--mono); font-size: 6px; color: #94A3B8; font-weight: 700; white-space: nowrap;
-}
-.back-edge-pad.L span { left: 17px; }
-.back-edge-pad.R span { right: 17px; }
-.swd-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 24px; margin-top: 2px; }
+/* Minimal back face SWD + BAT pads */
+.swd-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 24px; }
 .swd-pad {
-  width: 22px; height: 22px; border-radius: 99px; position: relative;
-  background: radial-gradient(circle at 35% 30%, #ECD292, #B59142 68%, #7F6326);
-  box-shadow: 0 2px 5px rgba(0,0,0,0.75);
+  width: 20px; height: 20px; border-radius: 99px; position: relative;
+  background: radial-gradient(circle at 35% 30%, #EAD190, #B59142 70%, #7F6326);
   display: flex; align-items: center; justify-content: center;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.4);
 }
-.swd-pad::after { content: ''; width: 7px; height: 7px; border-radius: 99px; background: #090C11; }
+.swd-pad::after { content: ''; width: 6.5px; height: 6.5px; border-radius: 99px; background: #090C11; }
 .swd-pad span {
-  position: absolute; bottom: -11px; font-family: var(--mono); font-size: 6px; color: #CBD5E1; font-weight: 700; white-space: nowrap;
+  position: absolute; bottom: -10px; font-family: var(--mono); font-size: 5.5px; color: #9FB0C8; font-weight: 700; white-space: nowrap;
 }
-.bat-row { display: flex; gap: 20px; margin-bottom: 2px; }
+.bat-row { display: flex; gap: 18px; }
 .bat-pad {
-  width: 26px; height: 13px; border-radius: 2.5px;
-  background: linear-gradient(180deg, #ECD292, #A8863B);
-  box-shadow: 0 2px 4px rgba(0,0,0,0.68);
+  width: 26px; height: 11px; border-radius: 2px;
+  background: linear-gradient(180deg, #EAD190, #A8863B);
   display: flex; align-items: center; justify-content: center;
-  font-family: var(--mono); font-size: 6.5px; font-weight: 700; color: #090B0E;
+  font-family: var(--mono); font-size: 6px; font-weight: 700; color: #090B0E;
 }
 
 /* Tighter Pins I/O Control Deck so full readout fits above the fold */

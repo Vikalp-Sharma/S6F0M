@@ -263,21 +263,54 @@ fn cmd_list_fogs(st: &HostState) -> Value {
     json!({ "fogs": items })
 }
 
-fn write_saved_state(st: &HostState) -> Result<(), String> {
-    fs::create_dir_all(&st.config_dir).map_err(|e| format!("cannot create config dir: {e}"))?;
+fn remove_stale_draft(config: &Path) {
+    let draft = config.join("last.mfbs");
+    if draft.exists() {
+        let _ = fs::remove_file(draft);
+    }
+}
+
+fn write_saved_project(config: &Path, name: &str, path: &Path) -> Result<(), String> {
+    fs::create_dir_all(config).map_err(|e| format!("cannot create config dir: {e}"))?;
+    remove_stale_draft(config);
     let state = json!({
-        "name": st.current_name,
-        "path": st.current_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "name": name,
+        "path": path.to_string_lossy().to_string(),
+        "saved": true,
     });
-    fs::write(st.config_dir.join("state.json"), state.to_string())
+    fs::write(config.join("state.json"), state.to_string())
         .map_err(|e| format!("cannot write state: {e}"))
 }
 
-fn save_last_content(st: &HostState, content: &str) -> Result<(), String> {
-    fs::create_dir_all(&st.config_dir).map_err(|e| format!("cannot create config dir: {e}"))?;
-    fs::write(st.config_dir.join("last.mfbs"), content)
-        .map_err(|e| format!("cannot write last.mfbs: {e}"))?;
-    write_saved_state(st)
+/// Only restore an explicitly saved project that still exists on disk.
+/// Unsaved edits and legacy `last.mfbs` drafts are ignored and cleaned up.
+fn load_saved_project(config: &Path) -> (String, Option<PathBuf>, String) {
+    remove_stale_draft(config);
+    let state_file = config.join("state.json");
+    if let Ok(text) = fs::read_to_string(&state_file) {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if let Some(p_str) = v.get("path").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                let p = PathBuf::from(p_str);
+                if p.is_file() {
+                    if let Ok(content) = fs::read_to_string(&p) {
+                        let name = v
+                            .get("name")
+                            .and_then(|x| x.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| file_name_of(&p));
+                        return (name, Some(p), content);
+                    }
+                }
+            }
+        }
+        // Clear stale state that points to an unsaved or deleted project.
+        let _ = fs::write(
+            &state_file,
+            json!({ "name": "rgb.mfbs", "path": Value::Null, "saved": false }).to_string(),
+        );
+    }
+    ("rgb.mfbs".to_string(), None, DEFAULT_SOURCE.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,17 +1080,19 @@ fn cmd_bootsel_flash() -> Value {
 // File commands
 // ---------------------------------------------------------------------------
 
-fn cmd_autosave(st: &mut HostState, data: &Value) -> Value {
-    let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
-    if let Some(name) = data.get("name").and_then(|v| v.as_str()) {
-        if !name.trim().is_empty() {
-            st.current_name = name.to_string();
-        }
+fn cmd_autosave(_st: &mut HostState, _data: &Value) -> Value {
+    // Unsaved edits are intentionally not persisted across restarts; only saved files reload.
+    json!({ "ok": true })
+}
+
+fn cmd_reset_file(st: &mut HostState, data: &Value) -> Value {
+    st.current_path = None;
+    if let Some(name) = data.get("name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        st.current_name = name.to_string();
+    } else {
+        st.current_name = "untitled.mfbs".to_string();
     }
-    match save_last_content(st, content) {
-        Ok(()) => json!({ "ok": true }),
-        Err(e) => json!({ "ok": false, "error": e }),
-    }
+    json!({ "ok": true })
 }
 
 fn cmd_open(st: &mut HostState) -> Value {
@@ -1074,7 +1109,7 @@ fn cmd_open(st: &mut HostState) -> Value {
             let name = file_name_of(&path);
             st.current_path = Some(path.clone());
             st.current_name = name.clone();
-            let _ = save_last_content(st, &content);
+            let _ = write_saved_project(&st.config_dir, &name, &path);
             json!({ "name": name, "path": path.to_string_lossy(), "content": content })
         }
         Err(e) => json!({ "error": format!("cannot read {}: {e}", path.display()) }),
@@ -1084,12 +1119,13 @@ fn cmd_open(st: &mut HostState) -> Value {
 fn cmd_save(st: &mut HostState, data: &Value) -> Value {
     let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let save_as = data.get("saveAs").and_then(|v| v.as_bool()).unwrap_or(false);
+    let has_path = data.get("hasPath").and_then(|v| v.as_bool()).unwrap_or(true);
     if let Some(name) = data.get("name").and_then(|v| v.as_str()) {
         if !name.trim().is_empty() {
             st.current_name = with_mfbs(name);
         }
     }
-    let target: PathBuf = if save_as || st.current_path.is_none() {
+    let target: PathBuf = if save_as || !has_path || st.current_path.is_none() {
         let Some(p) = rfd::FileDialog::new()
             .set_title(if save_as { "Save S6F0M file as" } else { "Save S6F0M file" })
             .add_filter("S6F0M (.mfbs, .s6)", &["mfbs", "s6"])
@@ -1120,7 +1156,7 @@ fn cmd_save(st: &mut HostState, data: &Value) -> Value {
         Ok(()) => {
             st.current_path = Some(target.clone());
             st.current_name = file_name_of(&target);
-            let _ = save_last_content(st, content);
+            let _ = write_saved_project(&st.config_dir, &st.current_name, &target);
             json!({ "path": target.to_string_lossy(), "name": st.current_name })
         }
         Err(e) => json!({ "error": format!("cannot write {}: {e}", target.display()) }),
@@ -1665,6 +1701,7 @@ fn handle_command(state: &Arc<Mutex<HostState>>, cmd: &str, data: &Value) -> Val
     }
     match cmd {
         "autosave" => cmd_autosave(&mut st, data),
+        "reset_file" => cmd_reset_file(&mut st, data),
         "open" => cmd_open(&mut st),
         "save" => cmd_save(&mut st, data),
         "save_logs" => cmd_save_logs(data),
@@ -1920,24 +1957,8 @@ fn main() {
     let _ = fs::create_dir_all(&config);
     ensure_builtin_project_fogs(&config);
 
-    // Load the last edited code automatically.
-    let mut saved_name = "rgb.mfbs".to_string();
-    let mut saved_path: Option<PathBuf> = None;
-    if let Ok(text) = fs::read_to_string(config.join("state.json")) {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            if let Some(n) = v.get("name").and_then(|x| x.as_str()) {
-                if !n.trim().is_empty() {
-                    saved_name = n.to_string();
-                }
-            }
-            if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
-                if !p.is_empty() {
-                    saved_path = Some(PathBuf::from(p));
-                }
-            }
-        }
-    }
-    let saved_content = fs::read_to_string(config.join("last.mfbs")).unwrap_or_else(|_| DEFAULT_SOURCE.to_string());
+    // Only reload explicitly saved projects from disk; ignore unsaved drafts.
+    let (saved_name, saved_path, saved_content) = load_saved_project(&config);
 
     let state = Arc::new(Mutex::new(HostState {
         config_dir: config,
@@ -2126,4 +2147,62 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("s6f0m_wb_test_{}_{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unsaved_draft_is_ignored_and_removed_on_boot() {
+        let cfg = temp_dir("unsaved");
+        fs::write(cfg.join("last.mfbs"), "unsaved scratch code").unwrap();
+        fs::write(
+            cfg.join("state.json"),
+            r#"{"name":"untitled.mfbs","path":null}"#,
+        )
+        .unwrap();
+        let (name, path, content) = load_saved_project(&cfg);
+        assert_eq!(name, "rgb.mfbs");
+        assert!(path.is_none());
+        assert_eq!(content, DEFAULT_SOURCE);
+        assert!(!cfg.join("last.mfbs").exists());
+        let _ = fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn saved_project_reloads_disk_file_not_stale_draft() {
+        let cfg = temp_dir("saved");
+        let proj = cfg.join("robot.mfbs");
+        fs::write(&proj, "Setup { println(\"saved\") }\n").unwrap();
+        fs::write(cfg.join("last.mfbs"), "unsaved edits").unwrap();
+        write_saved_project(&cfg, "robot.mfbs", &proj).unwrap();
+        // Simulate a leftover draft file created before v0.2.4.
+        fs::write(cfg.join("last.mfbs"), "stale draft").unwrap();
+        let (name, path, content) = load_saved_project(&cfg);
+        assert_eq!(name, "robot.mfbs");
+        assert_eq!(path, Some(proj));
+        assert_eq!(content, "Setup { println(\"saved\") }\n");
+        assert!(!cfg.join("last.mfbs").exists());
+        let _ = fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn deleted_saved_project_falls_back_to_default() {
+        let cfg = temp_dir("deleted");
+        let missing = cfg.join("gone.mfbs");
+        write_saved_project(&cfg, "gone.mfbs", &missing).unwrap();
+        let (name, path, content) = load_saved_project(&cfg);
+        assert_eq!(name, "rgb.mfbs");
+        assert!(path.is_none());
+        assert_eq!(content, DEFAULT_SOURCE);
+        let _ = fs::remove_dir_all(&cfg);
+    }
 }
