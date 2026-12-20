@@ -1,0 +1,14 @@
+# Read A0/D0 (GPIO26, ADC0), print raw and millivolts, and show it on LEDB as PWM.
+# Simulator: s6f0m run examples/adc.s6 --adc D0=2048
+State {
+  yell("S6F0M ADC: A0/D0 -> LEDB")
+}
+
+Pool {
+  hold raw = sense(D0)
+  hold mv = volt(D0)
+  hold duty = raw / 4095 * 100
+  glow(LEDB, duty)
+  yell("A0 raw", raw, "mV", mv, "duty%", duty)
+  rest(200ms)
+}

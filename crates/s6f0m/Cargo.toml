@@ -1,0 +1,18 @@
+[package]
+name = "s6f0m"
+version = "0.1.0"
+edition = "2021"
+description = "S6F0M compiler, interpreter, Arduino Fog converter, and RP2040 UF2 builder"
+license = "MIT"
+default-run = "s6f0m"
+
+[[bin]]
+name = "s6f0m"
+path = "src/main.rs"
+
+[lib]
+name = "s6f0m"
+path = "src/lib.rs"
+
+[dependencies]
+s6vm = { path = "../s6vm" }

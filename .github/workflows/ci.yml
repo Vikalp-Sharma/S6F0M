@@ -1,0 +1,19 @@
+name: Rust checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run VM and toolchain tests
+        run: cargo test -p s6vm -p s6f0m
+      - name: Build CLI
+        run: cargo build --release -p s6f0m
+      - name: Check generated Thermo Fog example
+        run: |
+          cargo run -q -p s6f0m -- run examples/thermo.s6 --i2c-device 0x18 --reg 0x18:0x05=0x01 --reg 0x18:0x06=0x98 --no-trace --pool 1

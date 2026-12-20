@@ -1,0 +1,1160 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>S6F0M Debugger &amp; Runner — XIAO RP2040</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'signal-amber': '#D4B483',
+        'signal-amber-on': '#18130B',
+        'dark-primary': '#CBD5E1',
+        'dark-on-primary': '#0F1115',
+        'dark-primary-container': '#262B36',
+        'dark-on-primary-container': '#F1F5F9',
+        'dark-secondary': '#E2E8F0',
+        'dark-on-secondary': '#0F1115',
+        'dark-secondary-container': '#E2E8F0',
+        'dark-on-secondary-container': '#0F1115',
+        'dark-tertiary': '#93C5FD',
+        'dark-on-tertiary': '#0B192C',
+        'dark-tertiary-container': '#1E293B',
+        'dark-on-tertiary-container': '#E0F2FE',
+        'dark-error': '#CBD5E1',
+        'dark-on-error': '#0F1115',
+        'dark-error-container': '#262B36',
+        'dark-on-error-container': '#F1F5F9',
+        'dark-background': '#0F1115',
+        'dark-on-background': '#F1F5F9',
+        'dark-surface': '#0F1115',
+        'dark-surface-dim': '#090A0C',
+        'dark-surface-bright': '#2D3340',
+        'dark-surface-container-lowest': '#090A0C',
+        'dark-surface-container-low': '#15181E',
+        'dark-surface-container': '#1B1F27',
+        'dark-surface-container-high': '#232833',
+        'dark-surface-container-highest': '#2D3340',
+        'dark-on-surface': '#F1F5F9',
+        'dark-surface-variant': '#232833',
+        'dark-on-surface-variant': '#94A3B8',
+        'dark-outline': '#7D8594',
+        'dark-outline-variant': '#252A34',
+        'dark-inverse-surface': '#F1F5F9',
+        'dark-inverse-on-surface': '#15181E',
+        'dark-inverse-primary': '#334155',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'none': '0px',
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'headline': ['"Space Grotesk"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'headline-lg': ['34px', { lineHeight: '40px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg-mobile': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-lg': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['13px', { lineHeight: '19px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '80ms',
+        'surface-enter': '160ms',
+        'surface-exit': '120ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+
+    /* True 3D Seeed Studio XIAO RP2040 Stage */
+    .xiao-stage {
+      perspective: 950px;
+      user-select: none;
+    }
+    .xiao-3d-rig {
+      position: relative;
+      width: 160px;
+      height: 200px;
+      transform-style: preserve-3d;
+      transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+      transform: rotateX(24deg) rotateY(-22deg) rotateZ(4deg);
+      cursor: grab;
+    }
+    .xiao-3d-rig.is-dragging {
+      transition: none;
+      cursor: grabbing;
+    }
+    .xiao-face {
+      position: absolute;
+      inset: 0;
+      border-radius: 12px;
+      backface-visibility: hidden;
+    }
+    .xiao-pcb-top {
+      background: radial-gradient(circle at 50% 45%, #191d26 0%, #0c0e13 70%, #07080b 100%);
+      border: 1.5px solid #2e3442;
+      transform: translateZ(5px);
+    }
+    .xiao-pcb-mid1 { background: #141820; border: 1px solid #282e3a; transform: translateZ(3px); }
+    .xiao-pcb-mid2 { background: #0f1218; border: 1px solid #222731; transform: translateZ(1px); }
+    .xiao-pcb-mid3 { background: #0c0e13; border: 1px solid #1d222b; transform: translateZ(-1px); }
+    .xiao-pcb-mid4 { background: #12151c; border: 1px solid #262b36; transform: translateZ(-3px); }
+    .xiao-pcb-bottom {
+      background: linear-gradient(145deg, #14171d 0%, #090b0e 100%);
+      border: 1.5px solid #2e3442;
+      transform: rotateY(180deg) translateZ(5px);
+    }
+
+    /* 3D Extruded USB-C Connector */
+    .xiao-usbc {
+      position: absolute;
+      top: -11px;
+      left: 50%;
+      width: 60px;
+      height: 36px;
+      margin-left: -30px;
+      transform-style: preserve-3d;
+      transform: translateZ(12px);
+    }
+    .xiao-usbc-top {
+      position: absolute;
+      inset: 0;
+      border-radius: 5px 5px 2px 2px;
+      background: linear-gradient(90deg, #525965 0%, #cbd5e1 35%, #e2e8f0 52%, #94a3b8 75%, #475569 100%);
+      border: 1px solid #94a3b8;
+    }
+    .xiao-usbc-front {
+      position: absolute;
+      top: 0;
+      left: 3px;
+      right: 3px;
+      height: 11px;
+      background: #07080a;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 5px;
+      transform-origin: top center;
+      transform: rotateX(-90deg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .xiao-usbc-tongue {
+      width: 26px;
+      height: 2px;
+      background: #64748b;
+      border-radius: 1px;
+    }
+    .xiao-usbc-side-l {
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      left: 0;
+      width: 10px;
+      background: #475569;
+      transform-origin: left center;
+      transform: rotateY(90deg);
+    }
+    .xiao-usbc-side-r {
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      right: 0;
+      width: 10px;
+      background: #334155;
+      transform-origin: right center;
+      transform: rotateY(-90deg);
+    }
+
+    /* 3D 45-deg Rotated RP2040 QFN-56 */
+    .xiao-rp2040 {
+      position: absolute;
+      top: 86px;
+      left: 50%;
+      width: 46px;
+      height: 46px;
+      margin-left: -23px;
+      transform-style: preserve-3d;
+      transform: translateZ(9px) rotateZ(45deg);
+      background: linear-gradient(135deg, #272d38 0%, #11141a 100%);
+      border: 1px solid #64748b;
+      border-radius: 3px;
+    }
+    .xiao-rp2040::before {
+      content: "";
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      width: 3px;
+      height: 3px;
+      border-radius: 9999px;
+      background: #94a3b8;
+    }
+    .xiao-rp2040::after {
+      content: "";
+      position: absolute;
+      inset: -3px;
+      border: 1.5px dotted #cbd5e1;
+      border-radius: 3px;
+      transform: translateZ(-2px);
+      opacity: 0.5;
+    }
+
+    /* 3D Tactile B & R Buttons */
+    .xiao-tactile {
+      position: absolute;
+      width: 18px;
+      height: 14px;
+      background: linear-gradient(180deg, #cbd5e1, #94a3b8);
+      border: 1px solid #64748b;
+      border-radius: 2px;
+      transform: translateZ(9px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .xiao-tactile-cap {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #1e293b;
+      border: 1px solid #cbd5e1;
+      transform: translateZ(2px);
+    }
+
+    /* 3D Flash IC, 12MHz Crystal & Inductor */
+    .xiao-flash {
+      position: absolute;
+      top: 144px;
+      left: 24px;
+      width: 24px;
+      height: 18px;
+      background: #151921;
+      border: 1px solid #475569;
+      border-radius: 2px;
+      transform: translateZ(8px);
+    }
+    .xiao-xtal {
+      position: absolute;
+      top: 146px;
+      right: 26px;
+      width: 20px;
+      height: 14px;
+      background: linear-gradient(135deg, #cbd5e1, #64748b);
+      border: 1px solid #94a3b8;
+      border-radius: 2px;
+      transform: translateZ(8px);
+    }
+    .xiao-inductor {
+      position: absolute;
+      top: 58px;
+      left: 24px;
+      width: 14px;
+      height: 14px;
+      background: #232833;
+      border: 1px solid #64748b;
+      border-radius: 3px;
+      transform: translateZ(8px);
+    }
+
+    /* 3D Castellated Gold Edge Pads */
+    .xiao-pad {
+      position: absolute;
+      width: 17px;
+      height: 11px;
+      border-radius: 3px;
+      transform: translateZ(6.5px);
+      border: 1px solid #a88958;
+      background: linear-gradient(180deg, #ebd5aa 0%, #c4a16a 100%);
+      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+      cursor: pointer;
+    }
+    .xiao-pad::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      bottom: 2px;
+      width: 4px;
+      border-radius: 9999px;
+      background: #090a0c;
+      opacity: 0.7;
+    }
+    .xiao-pad-l::after { left: 1px; }
+    .xiao-pad-r::after { right: 1px; }
+    .xiao-pad:hover {
+      transform: translateZ(9px) scale(1.08);
+    }
+    .xiao-pad.is-selected {
+      background: linear-gradient(180deg, #bfdbfe 0%, #93c5fd 100%);
+      border-color: #f1f5f9;
+      transform: translateZ(10px) scale(1.12);
+    }
+    .xiao-pad.is-power {
+      background: linear-gradient(180deg, #94a3b8 0%, #475569 100%);
+      border-color: #64748b;
+      cursor: default;
+    }
+    .xiao-pad.is-power:hover {
+      transform: translateZ(6.5px);
+    }
+  </style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface font-body min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- Minimal Brushed-Titanium Header & Integrated Runner Transport -->
+  <header class="bg-dark-surface-container-low border-b border-dark-outline-variant px-gutter-xl py-gutter-md grid grid-cols-3 items-center gap-gutter-lg">
+    <div class="flex items-center gap-gutter-md justify-self-start">
+      <img src="images/image_1.png" alt="S6F0M Emblem" class="w-8 h-8 rounded-md object-cover border border-dark-outline-variant">
+      <div class="flex items-baseline gap-gutter-sm">
+        <span class="font-headline text-headline-md text-dark-on-surface" data-design-text-token="headline-md">S6F0M</span>
+        <span class="font-mono text-mono-sm text-dark-on-surface-variant" data-design-text-token="mono-sm">XIAO RP2040 · SWD</span>
+      </div>
+    </div>
+
+    <!-- Quiet Segmented Runner & Debugger Transport (Dead Center) -->
+    <div class="bg-dark-surface-container-lowest border border-dark-outline-variant rounded-md p-gutter-xs flex items-center gap-gutter-xs justify-self-center">
+      <!-- COMPONENT: button-with-icon -->
+      <button id="btn-flash-run" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-xs h-8 px-gutter-md rounded-sm bg-dark-secondary text-dark-on-secondary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-dark-on-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-dark-tertiary whitespace-nowrap">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">play_arrow</span>
+        <span data-design-text-token="label-lg">Flash &amp; Run</span>
+      </button>
+
+      <!-- COMPONENT: button-secondary -->
+      <button id="btn-halt" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-gutter-xs h-8 px-gutter-md rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-dark-surface-container hover:text-dark-on-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-dark-tertiary">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">pause</span>
+        <span data-design-text-token="label-lg">Halt</span>
+      </button>
+
+      <div class="w-px h-4 bg-dark-outline-variant mx-gutter-xs"></div>
+
+      <!-- COMPONENT: button-secondary -->
+      <button id="btn-step-over" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" aria-label="Step over instruction" class="inline-flex items-center justify-center gap-gutter-xs h-8 px-gutter-sm rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-dark-surface-container hover:text-dark-on-surface">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">skip_next</span>
+        <span data-design-text-token="label-lg">Step</span>
+      </button>
+
+      <!-- COMPONENT: button-secondary -->
+      <button id="btn-reset" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" aria-label="Reset RP2040 target" class="inline-flex items-center justify-center gap-gutter-xs h-8 px-gutter-sm rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-dark-surface-container hover:text-dark-on-surface">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">restart_alt</span>
+        <span data-design-text-token="label-lg">Reset</span>
+      </button>
+    </div>
+
+    <!-- Top-Right Miles Menu Button -->
+    <div class="relative flex items-center justify-self-end" id="miles-menu-wrap">
+      <button id="btn-miles-menu" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="miles-dropdown" class="inline-flex items-center justify-center gap-gutter-xs h-8 px-gutter-md rounded-sm bg-dark-surface-container border border-dark-outline-variant text-dark-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-dark-surface-container-high hover:border-dark-outline focus-visible:outline focus-visible:outline-2 focus-visible:outline-dark-tertiary">
+        <span data-design-text-token="label-lg">Miles</span>
+        <span class="material-symbols-outlined text-title-md text-dark-on-surface-variant" aria-hidden="true">expand_more</span>
+      </button>
+
+      <div id="miles-dropdown" role="menu" aria-labelledby="btn-miles-menu" hidden class="absolute right-0 top-full mt-gutter-xs w-48 rounded-md bg-dark-surface-container-low border border-dark-outline-variant p-gutter-xs flex flex-col gap-gutter-xs z-20">
+        <button type="button" role="menuitem" data-miles-action="Open" class="miles-item w-full flex items-center gap-gutter-sm px-gutter-sm py-gutter-xs rounded-sm text-left text-dark-on-surface font-label text-label-lg hover:bg-dark-surface-container transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-title-md text-dark-on-surface-variant" aria-hidden="true">folder_open</span>
+          <span data-design-text-token="label-lg">Open</span>
+        </button>
+        <button type="button" role="menuitem" data-miles-action="Save" class="miles-item w-full flex items-center gap-gutter-sm px-gutter-sm py-gutter-xs rounded-sm text-left text-dark-on-surface font-label text-label-lg hover:bg-dark-surface-container transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-title-md text-dark-on-surface-variant" aria-hidden="true">save</span>
+          <span data-design-text-token="label-lg">Save</span>
+        </button>
+        <button type="button" role="menuitem" data-miles-action="Save As" class="miles-item w-full flex items-center gap-gutter-sm px-gutter-sm py-gutter-xs rounded-sm text-left text-dark-on-surface font-label text-label-lg hover:bg-dark-surface-container transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-title-md text-dark-on-surface-variant" aria-hidden="true">save_as</span>
+          <span data-design-text-token="label-lg">Save As</span>
+        </button>
+        <div class="h-px bg-dark-outline-variant my-gutter-xs"></div>
+        <button type="button" role="menuitem" data-miles-action="Convert Library" class="miles-item w-full flex items-center gap-gutter-sm px-gutter-sm py-gutter-xs rounded-sm text-left text-dark-on-surface font-label text-label-lg hover:bg-dark-surface-container transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-title-md text-dark-tertiary" aria-hidden="true">transform</span>
+          <span data-design-text-token="label-lg">Convert Library</span>
+        </button>
+        <button type="button" role="menuitem" data-miles-action="Save Logs" class="miles-item w-full flex items-center gap-gutter-sm px-gutter-sm py-gutter-xs rounded-sm text-left text-dark-on-surface font-label text-label-lg hover:bg-dark-surface-container transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-title-md text-dark-on-surface-variant" aria-hidden="true">receipt_long</span>
+          <span data-design-text-token="label-lg">Save Logs</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Minimal Dual-Column Probe -->
+  <main class="flex-1 grid grid-cols-12 gap-gutter-xl p-gutter-xl bg-dark-surface">
+
+    <!-- Left 7 Columns: S6F0M Source Debugger + Integrated Runner Console -->
+    <section class="col-span-7 flex flex-col gap-gutter-lg">
+
+      <!-- S6F0M Source Debugger -->
+      <article data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="rounded-lg bg-dark-surface-container-low border border-dark-outline-variant flex flex-col overflow-hidden">
+        <header class="px-gutter-lg py-gutter-sm bg-dark-surface-container border-b border-dark-outline-variant flex items-center justify-between">
+          <div class="flex items-center gap-gutter-md">
+            <span class="font-mono text-mono-sm text-dark-on-surface" data-design-text-token="mono-sm">src/main.s6f</span>
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant" data-design-text-token="mono-sm">Core0</span>
+          </div>
+          <span class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">2 BP</span>
+        </header>
+
+        <!-- Clean Monochrome Code Well -->
+        <div class="bg-dark-surface-container-lowest font-mono text-mono-md tabular-nums py-gutter-xs" id="code-lines">
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 1">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">1</span>
+            </button>
+            <div class="col-span-11 text-dark-on-surface-variant"><span class="text-dark-tertiary" data-design-text-token="mono-md">@target</span>(xiao_rp2040, 133_mhz)</div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 2">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">2</span>
+            </button>
+            <div class="col-span-11 text-dark-on-surface" id="code-use-line"><span class="text-dark-on-surface-variant" data-design-text-token="mono-md">use</span> xiao::pin::{D0: <span class="text-dark-tertiary" data-design-text-token="mono-md">PWM</span>, D4: SDA, D5: SCL, D6: TX0};</div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 5">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">5</span>
+            </button>
+            <div class="col-span-11 text-dark-on-surface"><span class="text-dark-on-surface-variant" data-design-text-token="mono-md">fn</span> <span class="text-dark-tertiary" data-design-text-token="mono-md">pulse_pwm</span>(pin: <span class="text-dark-on-surface-variant" data-design-text-token="mono-md">gpio_out</span>, duty: <span class="text-dark-on-surface-variant" data-design-text-token="mono-md">u16</span>) {</div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 7">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">7</span>
+            </button>
+            <div class="col-span-11 pl-gutter-lg flex items-center justify-between gap-gutter-sm">
+              <span class="text-dark-on-surface" data-design-text-token="mono-md"><span class="text-dark-on-surface-variant">let</span> high_ticks: <span class="text-dark-on-surface-variant">u16</span> = (4096 * duty) &gt;&gt; 12;</span>
+              <span class="text-mono-sm text-dark-on-surface-variant" data-design-text-token="mono-sm">1024</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-signal-amber" aria-label="Toggle breakpoint line 8">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber"></span>
+              <span data-design-text-token="mono-sm">8</span>
+            </button>
+            <div class="col-span-11 pl-gutter-lg text-dark-on-surface">pin.write(1); pio0::<span class="text-dark-tertiary" data-design-text-token="mono-md">delay_cycles</span>(high_ticks); pin.write(0);</div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 12">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">12</span>
+            </button>
+            <div class="col-span-11 text-dark-on-surface"><span class="text-dark-on-surface-variant" data-design-text-token="mono-md">@entry(core0) fn</span> <span class="text-dark-tertiary" data-design-text-token="mono-md">main</span>() -&gt; ! {</div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 14">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">14</span>
+            </button>
+            <div class="col-span-11 pl-gutter-lg flex items-center justify-between gap-gutter-sm">
+              <span class="text-dark-on-surface" data-design-text-token="mono-md"><span class="text-dark-on-surface-variant">let mut</span> step: <span class="text-dark-on-surface-variant">u16</span> = 1024;</span>
+              <span class="text-mono-sm text-dark-tertiary" data-design-text-token="mono-sm">0x0400</span>
+            </div>
+          </div>
+
+          <!-- Active Halted Breakpoint Line -->
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-sm items-center bg-dark-surface-container border-l-2 border-signal-amber">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-signal-amber" aria-label="Toggle breakpoint line 18">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber"></span>
+              <span data-design-text-token="mono-sm">18</span>
+            </button>
+            <div class="col-span-11 pl-gutter-lg flex items-center justify-between gap-gutter-sm">
+              <span class="text-dark-on-surface" data-design-text-token="mono-md"><span class="text-dark-tertiary">pulse_pwm</span>(D0, step);</span>
+              <span class="font-mono text-mono-sm text-signal-amber" data-design-text-token="mono-sm">BP1</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 19">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">19</span>
+            </button>
+            <div class="col-span-11 pl-gutter-lg text-dark-on-surface">uart0::<span class="text-dark-tertiary" data-design-text-token="mono-md">print</span>(<span class="text-dark-on-surface-variant" data-design-text-token="mono-md">&#34;D0 duty=&#34;</span>, step, <span class="text-dark-on-surface-variant" data-design-text-token="mono-md">&#34;\n&#34;</span>);</div>
+          </div>
+
+          <div class="grid grid-cols-12 px-gutter-md py-gutter-xs items-center hover:bg-dark-surface-container-low">
+            <button type="button" class="bp-toggle col-span-1 flex items-center justify-center gap-gutter-xs text-mono-sm text-dark-on-surface-variant" aria-label="Toggle breakpoint line 20">
+              <span class="bp-dot w-2 h-2 rounded-full bg-signal-amber" hidden></span>
+              <span data-design-text-token="mono-sm">20</span>
+            </button>
+            <div class="col-span-11 pl-gutter-lg text-dark-on-surface">step = (step + 512) &amp; 0x0FFF;</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Integrated Runner Console & Logic Waveform -->
+      <article data-component-id="card-action" data-component-type="card" data-component-variant="action" class="rounded-lg bg-dark-surface-container-low border border-dark-outline-variant flex flex-col overflow-hidden flex-1">
+        <header class="px-gutter-lg py-gutter-sm bg-dark-surface-container border-b border-dark-outline-variant flex items-center justify-between">
+          <div class="flex items-center gap-gutter-md">
+            <h2 class="font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">Runner Console</h2>
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant" data-design-text-token="mono-sm">UART0 · 115200</span>
+          </div>
+          <button id="btn-clear-uart" type="button" class="px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-high border border-dark-outline-variant text-dark-on-surface-variant text-label-sm hover:text-dark-on-surface transition-colors duration-state-change">
+            <span data-design-text-token="label-sm">Clear</span>
+          </button>
+        </header>
+
+        <!-- Minimal Ice-Steel & Silver Logic Waveform -->
+        <div class="px-gutter-lg py-gutter-sm bg-dark-surface-container-lowest border-b border-dark-outline-variant flex flex-col gap-gutter-xs">
+          <div class="flex items-center gap-gutter-md">
+            <span class="w-24 font-mono text-mono-sm text-dark-tertiary" data-design-text-token="mono-sm">CH0 · D0</span>
+            <svg viewBox="0 0 400 20" class="flex-1 h-5" aria-label="D0 PWM logic waveform">
+              <polyline fill="none" stroke="#93C5FD" stroke-width="1.4" points="0,16 20,16 20,4 60,4 60,16 120,16 120,4 160,4 160,16 220,16 220,4 260,4 260,16 320,16 320,4 360,4 360,16 400,16"></polyline>
+            </svg>
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">25%</span>
+          </div>
+          <div class="flex items-center gap-gutter-md">
+            <span class="w-24 font-mono text-mono-sm text-dark-on-surface-variant" data-design-text-token="mono-sm">CH1 · D6</span>
+            <svg viewBox="0 0 400 20" class="flex-1 h-5" aria-label="D6 UART TX logic waveform">
+              <polyline fill="none" stroke="#94A3B8" stroke-width="1.4" points="0,4 45,4 45,16 55,16 55,4 65,4 65,16 80,16 80,4 95,4 95,16 110,16 110,4 250,4 250,16 265,16 265,4 280,4 280,16 295,16 295,4 400,4"></polyline>
+            </svg>
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant tabular-nums" data-design-text-token="mono-sm">TX0</span>
+          </div>
+        </div>
+
+        <div id="uart-log" class="p-gutter-lg bg-dark-surface-container-lowest font-mono text-mono-sm tabular-nums flex flex-col gap-gutter-xs flex-1">
+          <div class="text-dark-on-surface-variant" data-design-text-token="mono-sm">[00:00.012] s6f0m-run: compiled main.s6f -&gt; 42.1 KB UF2</div>
+          <div class="text-dark-on-surface-variant" data-design-text-token="mono-sm">[00:00.148] swd-flash: verified 0x10000000..0x1000A840</div>
+          <div class="text-dark-on-surface" data-design-text-token="mono-sm">[00:00.150] uart0: D0 duty=512</div>
+          <div class="text-dark-on-surface" data-design-text-token="mono-sm">[00:00.250] uart0: D0 duty=1024</div>
+          <div class="text-signal-amber" data-design-text-token="mono-sm">[00:00.312] dbg: Core0 halted @ BP1 (0x2000041C)</div>
+        </div>
+
+        <footer class="px-gutter-lg py-gutter-sm bg-dark-surface-container border-t border-dark-outline-variant flex items-center gap-gutter-sm">
+          <span class="font-mono text-mono-sm text-dark-tertiary" data-design-text-token="mono-sm">s6f&gt;</span>
+          <input id="runner-repl-input" type="text" placeholder="eval step | pin D0 PWM | mem 0x20000400" aria-label="Runner debug command" class="flex-1 bg-transparent border-none p-0 font-mono text-mono-sm text-dark-on-surface placeholder-dark-on-surface-variant focus:ring-0">
+        </footer>
+      </article>
+    </section>
+
+    <!-- Right 5 Columns: 3D Exact Seeed Studio XIAO RP2040 + Pin Configurator + Inspector (incl. XMAO) -->
+    <section class="col-span-5 flex flex-col gap-gutter-lg">
+
+      <!-- 3D XIAO RP2040 Interactive Hardware Probe -->
+      <article data-component-id="card-xiao-3d" data-component-type="card" data-component-variant="xiao-probe" class="rounded-lg bg-dark-surface-container-low border border-dark-outline-variant flex flex-col overflow-hidden">
+        <header class="px-gutter-lg py-gutter-sm bg-dark-surface-container border-b border-dark-outline-variant flex items-center justify-between">
+          <div class="flex items-center gap-gutter-sm">
+            <h2 class="font-title text-title-md text-dark-on-surface" data-design-text-token="title-md">XIAO RP2040 · 3D</h2>
+            <span class="font-mono text-mono-sm text-dark-on-surface-variant" data-design-text-token="mono-sm">21×17.8mm</span>
+          </div>
+          <!-- Minimal Camera Presets -->
+          <div class="flex items-center gap-gutter-xs bg-dark-surface-container-lowest border border-dark-outline-variant rounded-sm p-gutter-xs">
+            <button type="button" data-cam="iso" class="cam-btn px-gutter-sm py-gutter-xs rounded-sm bg-dark-secondary text-dark-on-secondary font-mono text-mono-sm">
+              <span data-design-text-token="mono-sm">3D</span>
+            </button>
+            <button type="button" data-cam="top" class="cam-btn px-gutter-sm py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-mono text-mono-sm">
+              <span data-design-text-token="mono-sm">Top</span>
+            </button>
+            <button type="button" data-cam="back" class="cam-btn px-gutter-sm py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-mono text-mono-sm">
+              <span data-design-text-token="mono-sm">SWD</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- Obsidian 3D Stage -->
+        <div class="bg-dark-surface-container-lowest px-gutter-lg py-gutter-lg flex items-center justify-center relative border-b border-dark-outline-variant xiao-stage">
+          <!-- Left Silkscreen Callouts -->
+          <div class="flex flex-col gap-gutter-xs mr-gutter-lg font-mono text-mono-sm tabular-nums w-24">
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container border border-dark-tertiary text-dark-on-surface" data-pin="D0">
+              <span data-design-text-token="mono-sm">D0</span>
+              <span class="pin-role text-dark-tertiary" data-design-text-token="mono-sm">PWM</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D1">
+              <span data-design-text-token="mono-sm">D1</span>
+              <span class="pin-role" data-design-text-token="mono-sm">HI-Z</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D2">
+              <span data-design-text-token="mono-sm">D2</span>
+              <span class="pin-role" data-design-text-token="mono-sm">ADC2</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D3">
+              <span data-design-text-token="mono-sm">D3</span>
+              <span class="pin-role" data-design-text-token="mono-sm">HI-Z</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D4">
+              <span data-design-text-token="mono-sm">D4</span>
+              <span class="pin-role" data-design-text-token="mono-sm">SDA</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D5">
+              <span data-design-text-token="mono-sm">D5</span>
+              <span class="pin-role" data-design-text-token="mono-sm">SCL</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D6">
+              <span data-design-text-token="mono-sm">D6</span>
+              <span class="pin-role" data-design-text-token="mono-sm">TX0</span>
+            </button>
+          </div>
+
+          <!-- 3D Seeed Studio XIAO RP2040 Exact Model -->
+          <div id="xiao-rig" class="xiao-3d-rig" aria-label="Interactive 3D Seeed Studio XIAO RP2040">
+            <div class="xiao-face xiao-pcb-mid4"></div>
+            <div class="xiao-face xiao-pcb-mid3"></div>
+            <div class="xiao-face xiao-pcb-mid2"></div>
+            <div class="xiao-face xiao-pcb-mid1"></div>
+
+            <!-- Top Matte Black PCB Face -->
+            <div class="xiao-face xiao-pcb-top flex flex-col items-center justify-between py-gutter-lg px-gutter-md">
+              <div class="w-full flex items-center justify-between pt-gutter-md font-mono text-mono-sm text-dark-on-surface-variant">
+                <span data-design-text-token="mono-sm">B</span>
+                <span class="w-2 h-2 rounded-full bg-dark-tertiary" title="User LED"></span>
+                <span data-design-text-token="mono-sm">R</span>
+              </div>
+              <div class="mt-auto text-center font-mono text-mono-sm text-dark-on-surface-variant">
+                <span data-design-text-token="mono-sm">XIAO RP2040</span>
+              </div>
+            </div>
+
+            <!-- Bottom SWD Face -->
+            <div class="xiao-face xiao-pcb-bottom flex flex-col items-center justify-center gap-gutter-md p-gutter-md">
+              <span class="font-mono text-mono-sm text-dark-on-surface-variant" data-design-text-token="mono-sm">SWD · BACK</span>
+              <div class="grid grid-cols-2 items-center gap-gutter-sm font-mono text-mono-sm text-signal-amber">
+                <span class="px-gutter-xs py-gutter-xs rounded-sm border border-signal-amber" data-design-text-token="mono-sm">CLK</span>
+                <span class="px-gutter-xs py-gutter-xs rounded-sm border border-signal-amber" data-design-text-token="mono-sm">DIO</span>
+                <span class="px-gutter-xs py-gutter-xs rounded-sm border border-dark-outline" data-design-text-token="mono-sm">GND</span>
+                <span class="px-gutter-xs py-gutter-xs rounded-sm border border-dark-outline" data-design-text-token="mono-sm">3V3</span>
+              </div>
+            </div>
+
+            <!-- 3D USB-C Receptacle -->
+            <div class="xiao-usbc" title="USB-C">
+              <div class="xiao-usbc-top"></div>
+              <div class="xiao-usbc-front"><div class="xiao-usbc-tongue"></div></div>
+              <div class="xiao-usbc-side-l"></div>
+              <div class="xiao-usbc-side-r"></div>
+            </div>
+
+            <!-- 3D Tactile BOOT (B) & RESET (R) Buttons -->
+            <button type="button" id="btn-board-boot" class="xiao-tactile" style="top: 38px; left: 22px;" title="BOOT (B)" aria-label="Board BOOT button">
+              <span class="xiao-tactile-cap"></span>
+            </button>
+            <button type="button" id="btn-board-reset" class="xiao-tactile" style="top: 38px; right: 22px;" title="RESET (R)" aria-label="Board RESET button">
+              <span class="xiao-tactile-cap"></span>
+            </button>
+
+            <!-- 3D 45-degree Rotated RP2040 QFN-56 -->
+            <div class="xiao-rp2040 flex items-center justify-center">
+              <span class="font-mono text-mono-sm text-dark-on-surface" style="transform: rotateZ(-45deg);" data-design-text-token="mono-sm">RP2040</span>
+            </div>
+
+            <!-- 3D Inductor, 2MB QSPI Flash & 12MHz Crystal -->
+            <div class="xiao-inductor" title="Buck Inductor"></div>
+            <div class="xiao-flash" title="2MB QSPI Flash"></div>
+            <div class="xiao-xtal" title="12MHz Crystal"></div>
+
+            <!-- Left 7 Castellated Gold Pads (D0..D6) -->
+            <button type="button" class="xiao-pad xiao-pad-l is-selected" data-pin="D0" style="top: 36px; left: -7px;" aria-label="Pin D0"></button>
+            <button type="button" class="xiao-pad xiao-pad-l" data-pin="D1" style="top: 58px; left: -7px;" aria-label="Pin D1"></button>
+            <button type="button" class="xiao-pad xiao-pad-l" data-pin="D2" style="top: 80px; left: -7px;" aria-label="Pin D2"></button>
+            <button type="button" class="xiao-pad xiao-pad-l" data-pin="D3" style="top: 102px; left: -7px;" aria-label="Pin D3"></button>
+            <button type="button" class="xiao-pad xiao-pad-l" data-pin="D4" style="top: 124px; left: -7px;" aria-label="Pin D4"></button>
+            <button type="button" class="xiao-pad xiao-pad-l" data-pin="D5" style="top: 146px; left: -7px;" aria-label="Pin D5"></button>
+            <button type="button" class="xiao-pad xiao-pad-l" data-pin="D6" style="top: 168px; left: -7px;" aria-label="Pin D6"></button>
+
+            <!-- Right 7 Castellated Gold Pads (5V, GND, 3V3, D10..D7) -->
+            <div class="xiao-pad xiao-pad-r is-power" style="top: 36px; right: -7px;" title="5V"></div>
+            <div class="xiao-pad xiao-pad-r is-power" style="top: 58px; right: -7px;" title="GND"></div>
+            <div class="xiao-pad xiao-pad-r is-power" style="top: 80px; right: -7px;" title="3V3"></div>
+            <button type="button" class="xiao-pad xiao-pad-r" data-pin="D10" style="top: 102px; right: -7px;" aria-label="Pin D10"></button>
+            <button type="button" class="xiao-pad xiao-pad-r" data-pin="D9" style="top: 124px; right: -7px;" aria-label="Pin D9"></button>
+            <button type="button" class="xiao-pad xiao-pad-r" data-pin="D8" style="top: 146px; right: -7px;" aria-label="Pin D8"></button>
+            <button type="button" class="xiao-pad xiao-pad-r" data-pin="D7" style="top: 168px; right: -7px;" aria-label="Pin D7"></button>
+          </div>
+
+          <!-- Right Silkscreen Callouts -->
+          <div class="flex flex-col gap-gutter-xs ml-gutter-lg font-mono text-mono-sm tabular-nums w-24">
+            <div class="flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-lowest border border-transparent text-dark-on-surface-variant">
+              <span data-design-text-token="mono-sm">5V</span>
+              <span data-design-text-token="mono-sm">5.02V</span>
+            </div>
+            <div class="flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-lowest border border-transparent text-dark-on-surface-variant">
+              <span data-design-text-token="mono-sm">GND</span>
+              <span data-design-text-token="mono-sm">0.00V</span>
+            </div>
+            <div class="flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-lowest border border-transparent text-dark-on-surface-variant">
+              <span data-design-text-token="mono-sm">3V3</span>
+              <span data-design-text-token="mono-sm">3.31V</span>
+            </div>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D10">
+              <span data-design-text-token="mono-sm">D10</span>
+              <span class="pin-role" data-design-text-token="mono-sm">MOSI</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D9">
+              <span data-design-text-token="mono-sm">D9</span>
+              <span class="pin-role" data-design-text-token="mono-sm">MISO</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D8">
+              <span data-design-text-token="mono-sm">D8</span>
+              <span class="pin-role" data-design-text-token="mono-sm">SCK</span>
+            </button>
+            <button type="button" class="pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface" data-pin="D7">
+              <span data-design-text-token="mono-sm">D7</span>
+              <span class="pin-role" data-design-text-token="mono-sm">RX0</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Interactive Pin Function Configurator -->
+        <footer class="px-gutter-lg py-gutter-md bg-dark-surface-container flex items-center justify-between gap-gutter-md">
+          <div class="flex items-center gap-gutter-sm font-mono text-mono-sm">
+            <span class="px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-lowest border border-dark-tertiary text-dark-tertiary" id="selected-pin-label" data-design-text-token="mono-sm">D0 · GPIO26</span>
+            <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">Function</span>
+          </div>
+          <div class="flex items-center gap-gutter-sm">
+            <select id="pin-role-select" aria-label="Select pin function" class="bg-dark-surface-container-lowest border border-dark-outline-variant rounded-sm px-gutter-sm py-gutter-xs font-mono text-mono-sm text-dark-on-surface focus:border-dark-tertiary focus:ring-0">
+              <option value="PWM">PWM</option>
+              <option value="OUT">GPIO Out</option>
+              <option value="IN">GPIO In</option>
+              <option value="ADC">ADC</option>
+              <option value="UART">UART0</option>
+              <option value="I2C">I2C1</option>
+              <option value="SPI">SPI0</option>
+              <option value="PIO0">PIO0</option>
+              <option value="HI-Z">Unused</option>
+            </select>
+            <button id="btn-pin-toggle" type="button" class="px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-high border border-dark-outline-variant font-mono text-mono-sm text-dark-on-surface hover:border-dark-tertiary">
+              <span data-design-text-token="mono-sm">25%</span>
+            </button>
+          </div>
+        </footer>
+      </article>
+
+      <!-- Minimal Tabbed Hardware Inspector (with XMAO after PIO0) -->
+      <!-- COMPONENT: tabs-horizontal -->
+      <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="border border-dark-outline-variant rounded-lg bg-dark-surface-container-low flex flex-col flex-1 overflow-hidden">
+        <div role="tablist" aria-label="RP2040 Hardware Inspector" class="grid grid-cols-4 border-b border-dark-outline-variant bg-dark-surface-container">
+          <button role="tab" id="tab-regs" aria-selected="true" aria-controls="panel-regs" tabindex="0" class="inspector-tab inline-flex items-center justify-center py-gutter-sm text-title-md text-dark-on-surface border-b-2 border-dark-secondary bg-dark-surface-container-low transition-colors duration-state-change">
+            <span data-design-text-token="title-md">Memory</span>
+          </button>
+          <button role="tab" id="tab-watch" aria-selected="false" aria-controls="panel-watch" tabindex="-1" class="inspector-tab inline-flex items-center justify-center py-gutter-sm text-title-md text-dark-on-surface-variant border-b-2 border-transparent hover:text-dark-on-surface transition-colors duration-state-change">
+            <span data-design-text-token="title-md">Watch</span>
+          </button>
+          <button role="tab" id="tab-pio" aria-selected="false" aria-controls="panel-pio" tabindex="-1" class="inspector-tab inline-flex items-center justify-center py-gutter-sm text-title-md text-dark-on-surface-variant border-b-2 border-transparent hover:text-dark-on-surface transition-colors duration-state-change">
+            <span data-design-text-token="title-md">PIO0</span>
+          </button>
+          <button role="tab" id="tab-xmao" aria-selected="false" aria-controls="panel-xmao" tabindex="-1" class="inspector-tab inline-flex items-center justify-center py-gutter-sm text-title-md text-dark-on-surface-variant border-b-2 border-transparent hover:text-dark-on-surface transition-colors duration-state-change">
+            <span data-design-text-token="title-md">XMAO</span>
+          </button>
+        </div>
+
+        <div role="tabpanel" id="panel-regs" aria-labelledby="tab-regs" tabindex="0" class="flex-1 overflow-auto flex flex-col">
+          <!-- RAM & Flash ROM Usage Bars -->
+          <div class="p-gutter-md bg-dark-surface-container-lowest border-b border-dark-outline-variant grid grid-cols-2 gap-gutter-lg font-mono text-mono-sm tabular-nums">
+            <div class="flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span class="text-dark-on-surface" data-design-text-token="mono-sm">SRAM (RAM)</span>
+                <span class="text-dark-tertiary" data-design-text-token="mono-sm">48.2 / 264 KB</span>
+              </div>
+              <div class="h-1 rounded-full bg-dark-surface-container-high overflow-hidden">
+                <div class="h-full bg-dark-tertiary rounded-full" style="width: 18.2%;"></div>
+              </div>
+            </div>
+            <div class="flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span class="text-dark-on-surface" data-design-text-token="mono-sm">Flash (ROM)</span>
+                <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">42.1 KB / 2 MB</span>
+              </div>
+              <div class="h-1 rounded-full bg-dark-surface-container-high overflow-hidden">
+                <div class="h-full bg-dark-secondary rounded-full" style="width: 3%;"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- COMPONENT: table-compact -->
+          <div data-component-id="table-compact" data-component-type="table" data-component-variant="compact" class="w-full">
+            <table class="w-full text-left border-collapse">
+              <thead class="bg-dark-surface-container border-b border-dark-outline-variant">
+                <tr>
+                  <th scope="col" class="px-gutter-md py-gutter-xs text-label-sm text-dark-on-surface-variant"><span data-design-text-token="label-sm">REGION</span></th>
+                  <th scope="col" class="px-gutter-md py-gutter-xs text-label-sm text-dark-on-surface-variant"><span data-design-text-token="label-sm">ADDRESS RANGE</span></th>
+                  <th scope="col" class="px-gutter-md py-gutter-xs text-label-sm text-dark-on-surface-variant text-right"><span data-design-text-token="label-sm">USED / SIZE</span></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-dark-outline-variant font-mono text-mono-sm tabular-nums">
+                <tr class="hover:bg-dark-surface-container-high">
+                  <td class="px-gutter-md py-gutter-sm text-dark-tertiary"><span data-design-text-token="mono-sm">SRAM</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">0x20000000..0x20042000</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant text-right"><span data-design-text-token="mono-sm">48.2 KB / 264 KB</span></td>
+                </tr>
+                <tr class="hover:bg-dark-surface-container-high">
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">Flash ROM</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">0x10000000..0x10200000</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant text-right"><span data-design-text-token="mono-sm">42.1 KB / 2048 KB</span></td>
+                </tr>
+                <tr class="hover:bg-dark-surface-container-high">
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">BootROM</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">0x00000000..0x00004000</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant text-right"><span data-design-text-token="mono-sm">16 KB (Read-Only)</span></td>
+                </tr>
+                <tr class="hover:bg-dark-surface-container-high">
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">SIO / GPIO</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-signal-amber"><span data-design-text-token="mono-sm">0xD0000000..0xD0000180</span></td>
+                  <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant text-right"><span data-design-text-token="mono-sm">Core0 IO Bus</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-watch" aria-labelledby="tab-watch" tabindex="0" hidden class="p-gutter-md font-mono text-mono-sm tabular-nums flex flex-col gap-gutter-sm">
+          <div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant">
+            <span class="text-dark-on-surface" data-design-text-token="mono-sm">step : u16</span>
+            <span class="text-dark-tertiary" data-design-text-token="mono-sm">1024 (0x0400)</span>
+          </div>
+          <div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant">
+            <span class="text-dark-on-surface" data-design-text-token="mono-sm">period : u16</span>
+            <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">4096 (0x1000)</span>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="panel-pio" aria-labelledby="tab-pio" tabindex="0" hidden class="p-gutter-md font-mono text-mono-sm tabular-nums flex flex-col gap-gutter-sm">
+          <div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant">
+            <span class="text-dark-on-surface" data-design-text-token="mono-sm">PIO0 SM0 CLKDIV</span>
+            <span class="text-dark-tertiary" data-design-text-token="mono-sm">1.00 (133 MHz)</span>
+          </div>
+          <div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant">
+            <span class="text-dark-on-surface" data-design-text-token="mono-sm">TX FIFO / RX FIFO</span>
+            <span class="text-dark-on-surface-variant" data-design-text-token="mono-sm">0/4 · 0/4</span>
+          </div>
+        </div>
+
+        <!-- XMAO Live Pin Telemetry & I/O Monitor -->
+        <div role="tabpanel" id="panel-xmao" aria-labelledby="tab-xmao" tabindex="0" hidden class="flex-1 overflow-auto">
+          <table class="w-full text-left border-collapse font-mono text-mono-sm tabular-nums">
+            <thead class="bg-dark-surface-container border-b border-dark-outline-variant">
+              <tr>
+                <th scope="col" class="px-gutter-md py-gutter-xs text-label-sm text-dark-on-surface-variant"><span data-design-text-token="label-sm">PIN</span></th>
+                <th scope="col" class="px-gutter-md py-gutter-xs text-label-sm text-dark-on-surface-variant"><span data-design-text-token="label-sm">DIR / MODE</span></th>
+                <th scope="col" class="px-gutter-md py-gutter-xs text-label-sm text-dark-on-surface-variant"><span data-design-text-token="label-sm">LEVEL / PWM</span></th>
+                <th scope="col" class="px-gutter-md py-gutter-xs text-label-sm text-dark-on-surface-variant"><span data-design-text-token="label-sm">ACTIVITY</span></th>
+              </tr>
+            </thead>
+            <tbody id="xmao-tbody" class="divide-y divide-dark-outline-variant">
+              <tr data-xmao-pin="D0" class="hover:bg-dark-surface-container-high">
+                <td class="px-gutter-md py-gutter-sm text-dark-tertiary"><span data-design-text-token="mono-sm">D0</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">OUT · PWM</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-tertiary"><span data-design-text-token="mono-sm">25% · 30.5kHz</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">Out 1024/4096</span></td>
+              </tr>
+              <tr data-xmao-pin="D2" class="hover:bg-dark-surface-container-high">
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">D2</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">IN · ADC2</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">1.65V · 2048</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">Sampling 500kS/s</span></td>
+              </tr>
+              <tr data-xmao-pin="D4" class="hover:bg-dark-surface-container-high">
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">D4</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">I/O · I2C1</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">HIGH (3.3V)</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">SDA idle 400kHz</span></td>
+              </tr>
+              <tr data-xmao-pin="D6" class="hover:bg-dark-surface-container-high">
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">D6</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">OUT · UART0</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-tertiary"><span data-design-text-token="mono-sm">HIGH · TX0</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">Sending 115200</span></td>
+              </tr>
+              <tr data-xmao-pin="D7" class="hover:bg-dark-surface-container-high">
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface"><span data-design-text-token="mono-sm">D7</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">IN · UART0</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">LOW · RX0</span></td>
+                <td class="px-gutter-md py-gutter-sm text-dark-on-surface-variant"><span data-design-text-token="mono-sm">Listening RX FIFO</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const uartLog = document.getElementById('uart-log');
+      const rig = document.getElementById('xiao-rig');
+      const selectedPinLabel = document.getElementById('selected-pin-label');
+      const pinRoleSelect = document.getElementById('pin-role-select');
+      const pinToggleBtn = document.getElementById('btn-pin-toggle');
+      const xmaoTbody = document.getElementById('xmao-tbody');
+
+      const pinMap = {
+        D0: { gpio: 'GPIO26', role: 'PWM', val: '25%', dir: 'OUT · PWM', activity: 'Out 1024/4096' },
+        D1: { gpio: 'GPIO27', role: 'HI-Z', val: 'LOW', dir: 'HI-Z', activity: 'Floating / Unused' },
+        D2: { gpio: 'GPIO28', role: 'ADC', val: '1.65V', dir: 'IN · ADC2', activity: 'Sampling 500kS/s' },
+        D3: { gpio: 'GPIO29', role: 'HI-Z', val: 'LOW', dir: 'HI-Z', activity: 'Floating / Unused' },
+        D4: { gpio: 'GPIO6', role: 'I2C', val: 'HIGH', dir: 'I/O · I2C1', activity: 'SDA idle 400kHz' },
+        D5: { gpio: 'GPIO7', role: 'I2C', val: 'HIGH', dir: 'OUT · I2C1', activity: 'SCL 400kHz' },
+        D6: { gpio: 'GPIO0', role: 'UART', val: 'TX0', dir: 'OUT · UART0', activity: 'Sending 115200' },
+        D7: { gpio: 'GPIO1', role: 'UART', val: 'RX0', dir: 'IN · UART0', activity: 'Listening RX FIFO' },
+        D8: { gpio: 'GPIO2', role: 'SPI', val: 'SCK', dir: 'OUT · SPI0', activity: 'Clock 12MHz' },
+        D9: { gpio: 'GPIO4', role: 'SPI', val: 'MISO', dir: 'IN · SPI0', activity: 'Reading RX' },
+        D10: { gpio: 'GPIO3', role: 'SPI', val: 'MOSI', dir: 'OUT · SPI0', activity: 'Writing TX' }
+      };
+      let activePin = 'D0';
+
+      function appendLog(msg, colorClass) {
+        const line = document.createElement('div');
+        line.className = colorClass || 'text-dark-on-surface';
+        line.setAttribute('data-design-text-token', 'mono-sm');
+        line.textContent = msg;
+        uartLog.appendChild(line);
+        uartLog.scrollTop = uartLog.scrollHeight;
+      }
+
+      function syncXmaoRow(pin) {
+        const info = pinMap[pin];
+        let row = xmaoTbody.querySelector('[data-xmao-pin="' + pin + '"]');
+        if (!row) {
+          row = document.createElement('tr');
+          row.setAttribute('data-xmao-pin', pin);
+          row.className = 'hover:bg-dark-surface-container-high';
+          row.innerHTML = '<td class="px-gutter-md py-gutter-xs text-dark-tertiary"><span data-design-text-token="mono-sm"></span></td>'
+            + '<td class="px-gutter-md py-gutter-xs text-dark-on-surface"><span data-design-text-token="mono-sm"></span></td>'
+            + '<td class="px-gutter-md py-gutter-xs text-dark-tertiary"><span data-design-text-token="mono-sm"></span></td>'
+            + '<td class="px-gutter-md py-gutter-xs text-dark-on-surface-variant"><span data-design-text-token="mono-sm"></span></td>';
+          xmaoTbody.prepend(row);
+        }
+        const spans = row.querySelectorAll('span');
+        spans[0].textContent = pin;
+        spans[1].textContent = info.dir;
+        spans[2].textContent = info.val;
+        spans[3].textContent = info.activity;
+      }
+
+      function selectPin(pin) {
+        activePin = pin;
+        const info = pinMap[pin];
+        selectedPinLabel.textContent = pin + ' · ' + info.gpio;
+        pinRoleSelect.value = info.role;
+        pinToggleBtn.querySelector('span').textContent = info.val;
+
+        document.querySelectorAll('.xiao-pad[data-pin]').forEach(function (el) {
+          el.classList.toggle('is-selected', el.getAttribute('data-pin') === pin);
+        });
+        document.querySelectorAll('.pin-chip[data-pin]').forEach(function (el) {
+          const isSel = el.getAttribute('data-pin') === pin;
+          el.className = isSel
+            ? 'pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container border border-dark-tertiary text-dark-on-surface'
+            : 'pin-chip flex items-center justify-between px-gutter-sm py-gutter-xs rounded-sm bg-dark-surface-container-low border border-transparent text-dark-on-surface-variant hover:border-dark-outline-variant hover:text-dark-on-surface';
+          const roleEl = el.querySelector('.pin-role');
+          if (roleEl) roleEl.className = isSel ? 'pin-role text-dark-tertiary' : 'pin-role';
+        });
+      }
+
+      document.querySelectorAll('[data-pin]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          selectPin(el.getAttribute('data-pin'));
+        });
+      });
+
+      pinRoleSelect.addEventListener('change', function () {
+        const newRole = this.value;
+        const info = pinMap[activePin];
+        info.role = newRole;
+        info.dir = newRole === 'IN' ? 'IN · GPIO' : (newRole === 'OUT' ? 'OUT · GPIO' : newRole);
+        info.val = newRole === 'OUT' ? 'LOW' : (newRole === 'PWM' ? '50%' : (newRole === 'IN' ? 'HIGH' : newRole));
+        info.activity = newRole === 'PWM' ? 'Out 2048/4096' : (newRole === 'IN' ? 'Reading Pull-Up' : 'Active ' + newRole);
+        pinToggleBtn.querySelector('span').textContent = info.val;
+        const chip = document.querySelector('.pin-chip[data-pin="' + activePin + '"] .pin-role');
+        if (chip) chip.textContent = newRole;
+        syncXmaoRow(activePin);
+        appendLog('[xmao] ' + activePin + ' (' + info.gpio + ') -> ' + info.dir + ' [' + info.val + ']', 'text-dark-tertiary');
+      });
+
+      pinToggleBtn.addEventListener('click', function () {
+        const info = pinMap[activePin];
+        if (info.val === 'LOW') { info.val = 'HIGH'; info.activity = 'Driving 3.3V HIGH'; }
+        else if (info.val === 'HIGH') { info.val = 'LOW'; info.activity = 'Driving 0.0V LOW'; }
+        else if (info.val === '25%') { info.val = '50%'; info.activity = 'Out 2048/4096'; }
+        else if (info.val === '50%') { info.val = '75%'; info.activity = 'Out 3072/4096'; }
+        else if (info.val === '75%') { info.val = '25%'; info.activity = 'Out 1024/4096'; }
+        pinToggleBtn.querySelector('span').textContent = info.val;
+        syncXmaoRow(activePin);
+        appendLog('[xmao] ' + activePin + ' level = ' + info.val, 'text-dark-on-surface');
+      });
+
+      // 3D Orbit Drag & Camera Presets
+      let rotX = 24, rotY = -22, rotZ = 4;
+      let dragging = false, startX = 0, startY = 0;
+
+      rig.addEventListener('mousedown', function (e) {
+        if (e.target.closest('button')) return;
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        rig.classList.add('is-dragging');
+      });
+      window.addEventListener('mousemove', function (e) {
+        if (!dragging) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        startX = e.clientX;
+        startY = e.clientY;
+        rotY += dx * 0.6;
+        rotX -= dy * 0.6;
+        rig.style.transform = 'rotateX(' + rotX + 'deg) rotateY(' + rotY + 'deg) rotateZ(' + rotZ + 'deg)';
+      });
+      window.addEventListener('mouseup', function () {
+        dragging = false;
+        rig.classList.remove('is-dragging');
+      });
+
+      document.querySelectorAll('.cam-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const mode = btn.getAttribute('data-cam');
+          if (mode === 'iso') { rotX = 24; rotY = -22; rotZ = 4; }
+          if (mode === 'top') { rotX = 0; rotY = 0; rotZ = 0; }
+          if (mode === 'back') { rotX = 0; rotY = 180; rotZ = 0; }
+          rig.style.transform = 'rotateX(' + rotX + 'deg) rotateY(' + rotY + 'deg) rotateZ(' + rotZ + 'deg)';
+          document.querySelectorAll('.cam-btn').forEach(function (b) {
+            b.className = b === btn
+              ? 'cam-btn px-gutter-sm py-gutter-xs rounded-sm bg-dark-secondary text-dark-on-secondary font-mono text-mono-sm'
+              : 'cam-btn px-gutter-sm py-gutter-xs rounded-sm text-dark-on-surface-variant hover:text-dark-on-surface font-mono text-mono-sm';
+          });
+        });
+      });
+
+      document.getElementById('btn-board-boot').addEventListener('click', function () {
+        appendLog('[hw] XIAO RP2040 BOOTSEL (B) pressed', 'text-signal-amber');
+      });
+      document.getElementById('btn-board-reset').addEventListener('click', function () {
+        appendLog('[hw] XIAO RP2040 RESET (R) pulsed', 'text-dark-tertiary');
+      });
+
+      const milesBtn = document.getElementById('btn-miles-menu');
+      const milesDrop = document.getElementById('miles-dropdown');
+
+      milesBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const isHidden = milesDrop.hasAttribute('hidden');
+        if (isHidden) {
+          milesDrop.removeAttribute('hidden');
+          milesBtn.setAttribute('aria-expanded', 'true');
+        } else {
+          milesDrop.setAttribute('hidden', '');
+          milesBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+
+      document.addEventListener('click', function (e) {
+        if (!e.target.closest('#miles-menu-wrap')) {
+          milesDrop.setAttribute('hidden', '');
+          milesBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+
+      document.querySelectorAll('.miles-item').forEach(function (item) {
+        item.addEventListener('click', function () {
+          const action = item.getAttribute('data-miles-action');
+          milesDrop.setAttribute('hidden', '');
+          milesBtn.setAttribute('aria-expanded', 'false');
+          appendLog('[miles] ' + action + ' executed', 'text-dark-tertiary');
+        });
+      });
+
+      document.getElementById('btn-flash-run').addEventListener('click', function () {
+        appendLog('[00:00.410] s6f0m-run: Core0 resumed on XIAO RP2040', 'text-dark-tertiary');
+      });
+
+      document.getElementById('btn-halt').addEventListener('click', function () {
+        appendLog('[00:00.445] dbg: Core0 halted at 0x2000041C', 'text-signal-amber');
+      });
+
+      document.getElementById('btn-step-over').addEventListener('click', function () {
+        appendLog('[step] +4 cycles -> PC=0x20000420', 'text-dark-on-surface-variant');
+      });
+
+      document.getElementById('btn-reset').addEventListener('click', function () {
+        appendLog('[reset] XIAO RP2040 NVIC_SYSRESETREQ', 'text-dark-on-surface');
+      });
+
+      document.getElementById('btn-clear-uart').addEventListener('click', function () {
+        uartLog.innerHTML = '';
+      });
+
+      document.querySelectorAll('.bp-toggle').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const dot = btn.querySelector('.bp-dot');
+          if (dot.hasAttribute('hidden')) dot.removeAttribute('hidden');
+          else dot.setAttribute('hidden', '');
+        });
+      });
+
+      document.querySelectorAll('.inspector-tab').forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          document.querySelectorAll('.inspector-tab').forEach(function (t) {
+            t.setAttribute('aria-selected', 'false');
+            t.setAttribute('tabindex', '-1');
+            t.className = 'inspector-tab inline-flex items-center justify-center py-gutter-sm text-title-md text-dark-on-surface-variant border-b-2 border-transparent hover:text-dark-on-surface transition-colors duration-state-change';
+          });
+          tab.setAttribute('aria-selected', 'true');
+          tab.setAttribute('tabindex', '0');
+          tab.className = 'inspector-tab inline-flex items-center justify-center py-gutter-sm text-title-md text-dark-on-surface border-b-2 border-dark-secondary bg-dark-surface-container-low transition-colors duration-state-change';
+          const targetId = tab.getAttribute('aria-controls');
+          document.querySelectorAll('[role="tabpanel"]').forEach(function (panel) {
+            if (panel.id === targetId) panel.removeAttribute('hidden');
+            else panel.setAttribute('hidden', '');
+          });
+        });
+      });
+
+      document.getElementById('runner-repl-input').addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && this.value.trim()) {
+          appendLog('s6f> ' + this.value.trim(), 'text-dark-on-surface');
+          appendLog('=> ok (0x0400)', 'text-dark-tertiary');
+          this.value = '';
+        }
+      });
+    })();
+  </script>
+
+
+</body></html>

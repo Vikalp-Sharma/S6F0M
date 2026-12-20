@@ -1,0 +1,16 @@
+# Eight external WS2812 pixels on D0 (GPIO26). Use a 3.3 V data level and a
+# common ground. Power a large strip from a separate 5 V supply, not from a GPIO.
+use Halo
+
+State {
+  neoset(D0, 8)
+  neobright(D0, 35)
+  yell("S6F0M halo: 8 external pixels on D0")
+}
+
+Pool {
+  hold phase = tick() * 0.16
+  halo(D0, 8, phase)
+  neoshow(D0)
+  rest(35ms)
+}

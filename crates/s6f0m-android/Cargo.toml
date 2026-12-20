@@ -1,0 +1,16 @@
+[package]
+name = "s6f0m-android"
+version = "0.1.0"
+edition = "2021"
+description = "JNI bridge exposing the S6F0M compiler and VM to the Android workbench"
+license = "MIT"
+
+[lib]
+name = "s6f0m_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+s6vm = { path = "../s6vm" }
+s6f0m = { path = "../s6f0m" }
+jni = "0.21"
+serde_json = "1"

@@ -1,0 +1,7 @@
+/target/
+/build/
+**/*.rs.bk
+*.idsig
+android/local.properties
+android/build/
+.DS_Store

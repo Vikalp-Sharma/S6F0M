@@ -1,0 +1,16 @@
+# Uses the Thermo Fog converted from examples/arduino/Thermo.h + Thermo.cpp.
+# Simulator with an MCP9808-like register device:
+#   s6f0m run examples/thermo.s6 --i2c-device 0x18 --reg 0x18:0x05=0x01 --reg 0x18:0x06=0x98
+# That virtual reading is +25.5 C. For -10 C use 0x05=0x1F and 0x06=0x60.
+use Thermo
+
+State {
+  begin()
+  yell("S6F0M Thermo Fog: I2C temperature")
+}
+
+Pool {
+  hold c = readtempc()
+  yell("temperature C:", c)
+  rest(1000ms)
+}

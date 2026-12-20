@@ -1,0 +1,6 @@
+Fog Beacon {
+  # A small Fog example: blink any output pin without repeating arguments.
+  craft beacon(pin, times, on_ms, off_ms) {
+    blink(pin, times, on_ms, off_ms)
+  }
+}

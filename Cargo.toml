@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/s6vm", "crates/s6f0m", "crates/s6f0m-workbench", "crates/s6f0m-android", "firmware/rp2040"]
+resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

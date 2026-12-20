@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Raspberry Pi RP2040: BOOTSEL and CDC examples. -->
+    <usb-device vendor-id="11914" product-id="3" />
+    <usb-device vendor-id="11914" product-id="10" />
+    <usb-device vendor-id="11914" product-id="5" />
+    <!-- Seeed Studio XIAO family. -->
+    <usb-device vendor-id="10374" />
+</resources>

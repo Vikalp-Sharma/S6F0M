@@ -1,0 +1,16 @@
+# Drive the onboard WS2812 NeoPixel on GPIO12. NEOPWR (GPIO11) is powered by neoset.
+# The Halo Fog paints a rainbow into the strip buffer; neoshow sends it.
+use Halo
+
+State {
+  neoset(NEOPIX, 1)
+  neobright(NEOPIX, 40)
+  yell("S6F0M halo: onboard NeoPixel")
+}
+
+Pool {
+  hold phase = tick() * 0.2
+  halo(NEOPIX, 1, phase)
+  neoshow(NEOPIX)
+  rest(40ms)
+}

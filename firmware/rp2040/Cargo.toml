@@ -1,0 +1,24 @@
+[package]
+name = "s6f0m-rp2040"
+version = "0.1.0"
+edition = "2021"
+description = "S6F0M direct-register runtime for the Seeed Studio XIAO RP2040"
+license = "MIT"
+
+[[bin]]
+name = "s6f0m-rp2040"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+s6vm = { path = "../../crates/s6vm" }
+rp2040-boot2 = "0.3.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+panic = "abort"
+overflow-checks = false

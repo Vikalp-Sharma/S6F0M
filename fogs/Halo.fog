@@ -1,0 +1,13 @@
+Fog Halo {
+  # Paint a moving rainbow into a strip buffer. Call neoshow(pin) after halo().
+  # phase is an angle in degrees; 360 / count spreads one full wheel over the strip.
+  craft halo(pin, count, phase) {
+    ring count as i {
+      hold angle = phase + i * 360 / count
+      hold r = whole(127.5 + 127.5 * sine(angle))
+      hold g = whole(127.5 + 127.5 * sine(angle + 120))
+      hold b = whole(127.5 + 127.5 * sine(angle + 240))
+      neopaint(pin, i, r, g, b)
+    }
+  }
+}

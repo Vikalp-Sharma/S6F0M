@@ -1,0 +1,9 @@
+[package]
+name = "s6vm"
+version = "0.1.0"
+edition = "2021"
+description = "No-std bytecode VM and hardware contract shared by S6F0M host tools and RP2040 firmware"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

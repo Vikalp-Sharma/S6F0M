@@ -1,0 +1,10 @@
+# Blink the onboard blue LED. LEDB is GPIO25 and active-LOW; S6F0M hides the inversion.
+State {
+  knot(LEDB, drive)
+  yell("S6F0M blink: LEDB / GPIO25")
+}
+
+Pool {
+  flip(LEDB)
+  rest(250ms)
+}
