@@ -3,8 +3,8 @@
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
 ![Target](https://img.shields.io/badge/target-XIAO%20RP2040%20%C2%B7%20RP2040-1f6feb)
 ![Bytecode](https://img.shields.io/badge/bytecode-S6F1-93C5FD)
-![Version](https://img.shields.io/badge/version-0.2.4-E2E8F0)
-![Tests](https://img.shields.io/badge/tests-22%20passing-2ea043)
+![Version](https://img.shields.io/badge/version-0.3.0-E2E8F0)
+![Tests](https://img.shields.io/badge/tests-27%20passing-2ea043)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 S6F0M is a complete, self-contained toolchain for the **Seeed Studio XIAO RP2040**. All source code lives in the core Rust workspace, `firmware/`, `fogs/` and `examples/`. Built files (APK, desktop app, CLI and UF2 files) are attached to the GitHub release, not committed to git.
@@ -15,15 +15,15 @@ S6F0M is a complete, self-contained toolchain for the **Seeed Studio XIAO RP2040
 - a direct-register RP2040 runtime with **USB CDC** (`2e8a:000a`), auto BOOTSEL on a 1200-baud touch, and a startup serial telemetry line;
 - an Arduino/C++ → Fog converter for a practical subset;
 - the **Npxlm Fog**: the NPXLM NeoPixel + PWM RGB library converted to S6F0M;
-- a desktop **S6F0M Workbench** (Rust + WebView) with a detailed 3D XIAO, **Stats** tab and interactive **Lights** tab (select either onboard LED and change hue live);
-- an **Android APK** (Rust JNI core + Java/WebView shell).
+- a **100% pure-Rust desktop S6F0M Workbench** (`eframe` + `egui` + `glow` OpenGL — **zero HTML, zero CSS, zero JS, zero WebView**) with a solid-depth hardware-z-buffered 3D XIAO RP2040, **live editor autocomplete with learned preference ranking**, saved-only project reload, **Stats** tab, interactive **Lights** tab, **Pins** deck, and **PIO1 I2S** tone studio;
+- an **Android APK** (Rust JNI core `libs6f0m_android.so` + local gitignored Java `MainActivity.java`/WebView shell).
 
 Release files (also built locally into `dist/`, which is ignored by git):
 
 | File | Size | Purpose |
 |---|---:|---|
-| `S6F0M-Workbench.apk` | ~2.1 MB | Phone app (debug-signed, sideload with “Install unknown apps”) |
-| `s6f0m-workbench` | ~1.7 MB | Linux x86-64 desktop Workbench (self-contained v2.1 UI) |
+| `S6F0M-Workbench.apk` | ~2.1 MB | Phone app (v0.2.4 debug-signed, sideload with “Install unknown apps”) |
+| `s6f0m-workbench` | ~5.8 MB | Linux x86-64 desktop Workbench (v0.3.0 **100% pure Rust**, OpenGL 3D, embedded TTF fonts & assets) |
 | `s6f0m` | ~0.64 MB | CLI: check, run, build UF2, convert, inspect pins/bytecode |
 | `*.uf2` | 257–269 KB each | Prebuilt example firmware: blink, rgb, halo, halo8, adc, easy, npxlm, thermo |
 
@@ -54,24 +54,20 @@ dist/s6f0m build examples/npxlm.s6 -o npxlm.uf2
 
 > S6F0M v0.2 firmware exposes **USB CDC** as `Seeed Studio XIAO RP2040` (VID `0x2e8a`, PID `0x000a`). It sends `yell`/`print` text over USB and mirrors it to UART0 on D6/TX + D7/RX. Opening the USB port at **1200 baud** makes the board reboot into BOOTSEL (`RPI-RP2`) by itself. At startup it prints a banner and a hidden telemetry line with RAM, module size and function count.
 
-## S6F0M Workbench (desktop)
+## S6F0M Workbench (desktop — 100% Pure Rust)
 
-The desktop app is a Rust binary (`crates/s6f0m-workbench`) that shows the Stitch desktop design in a native WebView (wry + tao + WebKitGTK on Linux, WebView2 on Windows). Tailwind, fonts, icons and the emblem are embedded, so it works offline.
+The desktop app (`crates/s6f0m-workbench`) is built entirely in **pure Rust** using `eframe` 0.29 + `egui` 0.29 + `glow` 0.14 (OpenGL) + `image` 0.25. There is **zero HTML, zero CSS, zero JavaScript, and zero WebView (`wry`/`tao`/`gtk`)** anywhere in the crate or repository. Fonts (`JetBrains Mono`, `Plus Jakarta Sans`, `Space Grotesk`), icons, emblem, 8 examples, and 4 Fogs are embedded straight into the binary for offline use.
 
-- **Header:** emblem, S6F0M · XIAO RP2040 · SWD, transport (Flash & Run, Halt, Step, Reset), live USB badge, **Miles** menu.
-- **Editor:** real textarea with line numbers, click-a-line breakpoints, error line highlight, and keyboard shortcuts.
-- **Flash & Run:** compiles the editor source with the Rust compiler and runs two `Pool` passes in the Rust simulator. Logs, Memory, Stats, Lights and XMAO data update from real results. When a XIAO is connected it then builds a UF2, sends the 1200-baud touch when needed (or uses an already-open RPI-RP2 drive), waits for the RPI-RP2 drive to mount, copies the UF2 with retries, and reports the result. Flash runs on a background thread and host commands catch panics, so a slow or failed upload never freezes or closes the window. Without a board it runs simulation only.
-- **Runner Console:** UART log, CH0/CH1 waveform header and `s6f>` REPL. When a serial device is connected, the REPL sends text to the port.
-- **3D XIAO RP2040:** a real thick 3D board: separate front and back faces 12 px apart with four PCB side walls, gold castellations and a bottom connector edge, plus extruded 3D USB-C, RP2040 QFN, flash and crystal parts, raised pins and tactile buttons. Drag to orbit, presets 3D/Top/SWD (SWD turns the board around to show the back), pad selection and the pin function configurator.
-- **Inspector:** **Memory** (live RAM/Flash usage bars and region table), **Stats** (function budget and bytecode stats), **Lights** (interactive and live on USB), **XMAO** (live pin mode, level/PWM and activity for D0–D10 and configured LED/NeoPixel entries).
-- **Lights tab:** always lists two onboard LEDs — **Onboard RGB** (`LEDR`/`LEDG`/`LEDB` PWM) and **Onboard NeoPixel** (`NEOPIX`) — plus strip pixels when the program calls `neoset`. Select an LED with the list, coloured swatches or the 3D board, then move the **Hue** or **Light** slider. Each change updates the simulator preview and, when the XIAO is on its USB CDC port, sends `@s6 light rgb R G B` or `@s6 light neo R G B` to the real board. The firmware pauses the running program, applies the colour immediately, and prints `[s6f0m] live ...` on serial. Press **Follow program** to send `@s6 run` and continue the program. Without a XIAO the status shows `Preview only`.
-- **Miles menu:** Open, Save, Save As, Convert Library, Save Logs, Boards & USB, Serial Monitor, Wipe / BOOTSEL, Build UF2, Functions, Shortcuts, Docs. Items that are not on the main window live here and open animated pop-ups (subcategories for Functions and Boards).
-- **Keyboard shortcuts:** `Ctrl+Enter` or `F5` run, `Shift+F5` halt, `F10` step, `Ctrl+R` reset and run, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+O` open, `Ctrl+N` new file, `Ctrl+B` build UF2, `Ctrl+/` toggle `#` comment, `F1` shortcut list, `Esc` close pop-up or menu. A Rust/GTK key handler intercepts them before WebKit, so browser actions such as page save or reload cannot steal them. Shift-clicking or using the Miles menu still works for every action.
-- **Single instance:** launching the app again sends `raise` over a Unix socket (`$XDG_RUNTIME_DIR/s6f0m-workbench.sock`, or `/tmp/s6f0m-workbench-$USER.sock`). The first instance un-minimizes, shows and focuses its existing window, then the second process exits. Set `S6F0M_MULTI=1` to allow multiple windows for testing.
-- **Files:** `.mfbs` save/open with native file dialogs. Every edit is auto-saved to `~/.config/s6f0m/last.mfbs` with `state.json`; on launch the last edited code is opened automatically.
-- **Popup animations:** 160 ms cubic-bezier(.2,0,0,1) opacity/translate transitions; `prefers-reduced-motion` removes transforms and loops. The connection badge dot pulse is the only loop and is disabled for reduced motion.
+- **Header:** emblem, `S6F0M v0.3.0`, live USB badge, machined vector-icon transport (**Flash & Run** with live error gate and triangle → spinner animation, **Simulate**, **UF2**, **Serial**), **Σ Functions**, **Keys**, and **Miles** menu.
+- **Editor & Live Autocomplete:** custom syntax highlighter, clickable line-number breakpoint gutter, error-line highlighting, formatter, `#` comment toggle, Find, Go to Line, and **live inline ghost text + floating suggestion popup** (`EASY`/`KW`/`FN`/`PIN`/`FOG`/`VAR` badges, `Tab`/`Enter` accept, `↑↓` pick, `Esc` dismiss, click accept). The toolbar **`Auto: Smart | Easy | Classic | Funcs`** menu changes completion ranking preference and learns your accepted frequency in `~/.config/s6f0m/autocomplete.json` (with **Reset learned**).
+- **Saved-only project reload:** only explicitly saved files reload on launch (`state.json` `path`). Unsaved drafts and stale `last.mfbs` files are discarded on startup, and starting a new/example file never overwrites a previously saved file.
+- **Solid-Depth OpenGL 3D XIAO RP2040 (`src/xiao3d.rs`):** true hardware-z-buffered (`depth_buffer: 24`) procedural 3D triangle mesh with a chamfered matte-obsidian PCB slab, brushed-aluminum USB-C shell with real recessed hollow port cavity + inner tongue, raised NeoPixel bezel + 3D glowing hemispherical dome, raised metallic BOOT/RST buttons, matte RP2040 silicon block, glowing RGB LED bar, 14 wraparound gold castellations covering top+edge+bottom, and extruded back-face SWD/BAT pads. Shaded with Blinn-Phong + rim + Fresnel GLSL, inertia drag-to-orbit, scroll zoom, `3D`/`Front`/`Back`/`Side` presets, clickable 3D pads/LEDs, and 360° perspective-projected labels that fade smoothly edge-on.
+- **Inspector tabs:** **Lights** (segmented Onboard RGB/NeoPixel toggle, smooth gradient Hue/Sat/Light sliders, 8 jewel presets, live `@s6 light`), **Pins** (rate-limited `100 ms/pin`, `8 cmds/s` Input/Output deck with `0.00–3.30 V` output and strict mutual exclusion), **I2S** (PIO1 stereo tone studio with live waveform preview and pin locking), **Memory**, **Stats**, and **Sim I/O**.
+- **Console & REPL:** filter chips (`All`/`Out`/`HW`/`USB/Sys`/`Err`), log search, timestamps, export, and `s6f>` REPL with serial passthrough and safe recursive-descent math evaluation.
+- **Keyboard shortcuts:** `Ctrl+Enter` / `F5` run, `Shift+F5` halt, `F10` step, `Ctrl+R` reset & run, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+O` open, `Ctrl+N` new, `Ctrl+B` build UF2, `Ctrl+F` find, `Ctrl+G` go to line, `Ctrl+E` toggle explorer, `Ctrl+/` toggle `#` comment, `F1` shortcuts, `Esc` dismiss autocomplete/modal.
+- **Single instance:** Unix socket (`$XDG_RUNTIME_DIR/s6f0m-workbench.sock`, or `/tmp/s6f0m-workbench-$USER.sock`); set `S6F0M_MULTI=1` for multiple windows.
 
-Rust host commands: `autosave`, `open`, `save`, `save_logs`, `convert`, `save_fog`, `build`, `flash`, `run`, `list_boards`, `serial_connect`, `serial_poll`, `serial_write`, `serial_disconnect`, `wipe`, `bootsel_flash`.
+Debug flags & env vars: `s6f0m-workbench --self-test`, `--boards`, `--touch [port]`, `--flash <uf2>`, `--serial-listen <port> [ms]`, `S6F0M_TAB=lights|pins|i2s|memory|stats|sim`, `S6F0M_VIEW=tilt|front|back|side`.
 
 ### Boards, serial and wipe on desktop
 
@@ -232,7 +228,7 @@ All GPIO are 3.3 V only. PWM is fixed at 1 kHz (`PWM_BASE + 0x14 * slice`, DIV 1
 
 Easy zero-budget aliases and shortcuts compiled straight to existing VM natives (keeping the 60 API function budget unchanged): `neo(r, g, b)`, `neooff()`, `rgb(r, g, b)`, `rgboff()`, `blinkled(n, on, off)`, `on(pin)`, `off(pin)`, `println`/`log`, `millis`/`ms`, `micros`/`us`, `reset`/`restart`, `pwm`, `adc`/`analog`, `mv`/`voltage`, `temp`/`celsius`, `len`/`size`, `append`/`add`, `int`/`trunc`, `float`/`num`, `str`/`string`, `clamp`/`limit`, `lerp`, `i2cinit`/`i2cwrite`/`i2cread`/`i2craw`/`i2cping`/`i2cscan`, `spiinit`/`spisend`, and `pixinit`/`pixset`/`pixshow`/`pixclear`/`pixbright`.
 
-Workbench v0.2.4 integrates all 8 examples, 4 Fogs (`Halo`, `Beacon`, `Npxlm`, `Thermo`), pinout, docs, snippets, and Latin fonts directly inside a minified offline bundle (zero external URLs) with a subtle skeuomorphic Titanium & Obsidian UI, live error-gated **Flash & Run** (triangle icon switches to a circling spinner until done), onboard-only RGB + NeoPixel Lights controls (zero-thrash in-place LED updates), a **minimal 3D XIAO RP2040** model (clean matte-obsidian PCB slab, brushed-aluminum USB-C shell, minimal RP2040 die, NeoPixel/RGB jewel lenses, gold castellations, and a **360° perspective-projected 2D label layer** eliminating pad-label clipping at every angle with `rAF` inertia orbit, scroll-wheel zoom, and `3D`/`Front`/`Back`/`Side` presets), **saved-only project reload** (unsaved edits and drafts never reopen on launch — only explicitly saved files reload from disk, and starting a new/example file never overwrites a previously saved project), a rate-limited **Pins** Input/Output deck (`0.00–3.30 V` output with hard mutual exclusion, UART0/PWM warnings on `D6`/`D7`, 4-slot firmware `PIN_Q` burst queue, and DTR + `3 ms` CDC polling), and a **PIO1** 16-bit stereo **I2S** tone studio (`@s6 i2s start/stop`, presets `D0/D1/D2`, `D8/D10/D9`, `D4/D5/D10`, live waveform preview).
+Workbench v0.3.0 is a **100% pure-Rust native desktop application** (`eframe` + `egui` + `glow` OpenGL, zero HTML/CSS/JS/WebView) integrating all 8 examples, 4 Fogs (`Halo`, `Beacon`, `Npxlm`, `Thermo`), pinout, docs, snippets, and embedded TTF fonts offline with a subtle skeuomorphic Titanium & Obsidian UI, live error-gated **Flash & Run** (vector triangle → circling spinner), onboard RGB + NeoPixel **Lights** controls with gradient Hue/Sat/Light sliders, a **true solid-depth hardware-z-buffered OpenGL 3D XIAO RP2040** (`src/xiao3d.rs`), **live editor autocomplete with learned preference ranking** (`Smart`/`Easy`/`Classic`/`Funcs` + `~/.config/s6f0m/autocomplete.json`), **saved-only project reload**, a rate-limited **Pins** Input/Output deck (`0.00–3.30 V` output with mutual exclusion), and a **PIO1** 16-bit stereo **I2S** tone studio.
 
 USB CDC live protocol (`115200 8N1`):
 - `@s6 light rgb|neo R G B` · `@s6 run` · `@s6 info`
@@ -248,14 +244,14 @@ USB CDC live protocol (`115200 8N1`):
 | `crates/s6vm` | `#![no_std]` VM, opcodes 0–36, `Board` trait, pin map, 46 built-ins, math/format helpers, unit tests |
 | `crates/s6f0m` | lexer, parser, compiler (S6F1 with relocation fixups), Fog loader, Linux simulator (`MockBoard`), UF2 packer, Arduino converter, CLI (`check`, `run`, `build`, `convert`, `bytecode`, `pins`, `elfbin`) |
 | `firmware/rp2040` | `#![no_std]` direct-register RP2040 runtime: boot2, vector table, `.data`/`.bss` init, XOSC→PLL_SYS 125 MHz, UART0, SIO GPIO, PWM, ADC/temp, software I2C, SPI0, PIO0 WS2812, LEDs, reboot |
-| `crates/s6f0m-workbench` | Desktop Workbench: Rust host + embedded Stitch desktop UI (`wry`/`tao`/GTK), file dialogs, simulation, multi-ABI-free Linux x86-64 build |
+| `crates/s6f0m-workbench` | **100% pure-Rust** Desktop Workbench (`eframe` + `egui` + `glow` OpenGL 3D, embedded TTF fonts & assets, live autocomplete, zero HTML/CSS/JS/WebView) |
 | `crates/s6f0m-android` | `cdylib` JNI bridge (`nativeRun`, `nativeBuildUf2`, `nativeConvert`) linking the same compiler/VM |
-| `android/` | Java `MainActivity` (WebView, SAF files, USB detection, CDC serial, 1200-baud touch, PICOBOOT flash erase), manifest, resources, assets |
+| `android/` | Local gitignored Java `MainActivity` (WebView, SAF files, USB detection, CDC serial, 1200-baud touch, PICOBOOT flash erase), manifest, resources, assets |
 | `fogs/` | `Halo.fog`, `Beacon.fog`, `Npxlm.fog` (NPXLM conversion), generated `Thermo.fog` |
 | `examples/` | `blink`, `rgb`, `halo`, `halo8`, `adc`, `easy`, `npxlm`, `thermo`, Arduino fixtures and generated `Blink.s6` |
 | `scripts/build_apk.sh` | aapt2 + javac + d8 + zipalign + apksigner build without Gradle |
 
-Local-only build folders (ignored by git, not in the repository): `design/` (Stitch UI source), `android/` (Java shell, manifest, resources and generated assets) and `dist/` (built APK, desktop app, CLI and UF2 files). The APK and other built files are attached to the GitHub release. The web UI sources that stay in git are `crates/s6f0m-workbench/web/`.
+Local-only build folders (ignored by git, not in the repository): `design/` (Stitch UI source), `android/` (Java shell, manifest, resources and local pre-generated assets) and `dist/` (built APK, desktop app, CLI and UF2 files). The repository itself contains zero HTML, CSS, or JavaScript files.
 
 ### Bytecode and limits
 
@@ -277,7 +273,7 @@ s6f0m pins
 s6f0m elfbin <firmware.elf> runtime/rp2040_runtime.bin
 ```
 
-Workbench debug flags: `s6f0m-workbench --self-test`, `--boards`, `--touch [port]`, `--flash <uf2>`, `--serial-listen <port> [ms]`. Set `S6F0M_TAB=stats|lights|xmao|memory` to open a tab at startup.
+Workbench debug flags: `s6f0m-workbench --self-test`, `--boards`, `--touch [port]`, `--flash <uf2>`, `--serial-listen <port> [ms]`. Set `S6F0M_TAB=lights|pins|i2s|memory|stats|sim` and `S6F0M_VIEW=tilt|front|back|side` to open a tab/camera angle at startup.
 
 `/tmp` build helpers used during development: `s6f0m` CLI `build` embeds `runtime/rp2040_runtime.bin` at compile time. Run `make runtime` after changing firmware sources.
 

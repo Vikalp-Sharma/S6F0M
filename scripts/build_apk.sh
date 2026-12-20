@@ -21,7 +21,8 @@ if [ -n "$JAVA_MAJOR" ] && [ "$JAVA_MAJOR" -ge 24 ]; then
   fi
 fi
 if [ ! -f android/assets/index.html ]; then
-  python3 crates/s6f0m-workbench/gen_web.py
+  echo "error: local android/assets/index.html not found (Android shell assets are local-only, not in git)." >&2
+  exit 1
 fi
 
 WORK="build/android"

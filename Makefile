@@ -17,7 +17,7 @@ help:
 	@echo "  make clean    Remove target/, build/, generated APK intermediates"
 
 test:
-	$(CARGO) test -p s6vm -p s6f0m
+	$(CARGO) test --workspace
 
 runtime:
 	cd firmware/rp2040 && $(RUSTUP_CARGO) build --release
@@ -33,14 +33,14 @@ cli:
 
 desktop: cli
 	$(CARGO) build --release -p s6f0m-workbench
-	cp target/release/s6f0m-workbench dist/s6f0m-workbench
+	cp --remove-destination target/release/s6f0m-workbench dist/s6f0m-workbench
 
 dist: desktop
-	@for n in blink rgb halo halo8 adc easy npxlm; do dist/s6f0m build examples/$$n.s6 -o dist/$$n.uf2 >/dev/null; done
+	@for n in blink rgb halo halo8 adc easy npxlm thermo; do dist/s6f0m build examples/$$n.s6 -o dist/$$n.uf2 >/dev/null; done
 	@ls -lh dist
 
 apk:
-	python3 crates/s6f0m-workbench/gen_web.py
+	@test -f android/assets/index.html || { echo "error: local android/assets/index.html missing (not tracked in git)"; exit 1; }
 	ANDROID_NDK_HOME=$(ANDROID_NDK) $(RUSTUP_CARGO) ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o /tmp/s6jni build --release -p s6f0m-android
 	JAVA_HOME=$(JAVA17_HOME) PATH=$(JAVA17_HOME)/bin:$$PATH bash scripts/build_apk.sh
 
