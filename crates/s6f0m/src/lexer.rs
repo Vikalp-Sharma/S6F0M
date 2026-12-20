@@ -46,6 +46,8 @@ pub enum Tok {
     Arrow,
     Dot,
     Bang,
+    AndAnd,
+    OrOr,
     Eof,
 }
 
@@ -240,6 +242,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
             "++" => Tok::PlusPlus,
             "--" => Tok::MinusMinus,
             "->" => Tok::Arrow,
+            "&&" => Tok::AndAnd,
+            "||" => Tok::OrOr,
             _ => {
                 matched = false;
                 Tok::Eof

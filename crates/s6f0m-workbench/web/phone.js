@@ -134,6 +134,28 @@
     codeEl.setRangeText(text, codeEl.selectionStart, codeEl.selectionEnd, 'end');
     codeEl.focus(); renderGutter(); scheduleAutosave();
   }
+  function doNew() {
+    if (!codeEl) return;
+    setEditor(DEFAULT_SRC, 'untitled.mfbs');
+    currentPath = null;
+    if (hasHost) hostCall('autosave', { content: codeEl.value, name: currentName }).catch(function () {});
+    appendLog('[miles] new file: untitled.mfbs', 'wb-log-ice');
+  }
+  function toggleComment() {
+    if (!codeEl) return;
+    var val = codeEl.value;
+    var a = val.lastIndexOf('\n', codeEl.selectionStart - 1) + 1;
+    var b = val.indexOf('\n', codeEl.selectionEnd);
+    if (b < 0) b = val.length;
+    var lines = val.slice(a, b).split('\n');
+    var allCommented = lines.every(function (l) { return l.trim() === '' || /^\s*#/.test(l); });
+    var out = lines.map(function (l) {
+      if (l.trim() === '') return l;
+      return allCommented ? l.replace(/^(\s*)# ?/, '$1') : l.replace(/^(\s*)/, '$1# ');
+    }).join('\n');
+    codeEl.setRangeText(out, a, b, 'end');
+    codeEl.focus(); renderGutter(); scheduleAutosave();
+  }
   function scheduleAutosave() {
     if (!hasHost) return;
     if (autosaveTimer) clearTimeout(autosaveTimer);
@@ -169,9 +191,37 @@
       + '<div class="wb-muted" style="padding:4px 2px;">RAM and flash update after each run and build. Values come from the Rust VM and the embedded RP2040 runtime size.</div>';
   }
   var PIN_ORDER = ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10'];
+  var PIN_GPIO = { D0: 'GPIO26', D1: 'GPIO27', D2: 'GPIO28', D3: 'GPIO29', D4: 'GPIO6', D5: 'GPIO7', D6: 'GPIO0', D7: 'GPIO1', D8: 'GPIO2', D9: 'GPIO4', D10: 'GPIO3' };
+  var lastPins = [];
+  var phonePin = 'D0';
+  function pinRoleValue(dir) {
+    var d = String(dir || '').toUpperCase();
+    if (d.indexOf('PWM') >= 0) return 'PWM';
+    if (d.indexOf('ADC') >= 0) return 'ADC';
+    if (d.indexOf('I2C') >= 0) return 'I2C';
+    if (d.indexOf('SPI') >= 0) return 'SPI';
+    if (d.indexOf('UART') >= 0) return 'UART';
+    if (d.indexOf('OUT') >= 0) return 'OUT';
+    if (d.indexOf('IN') >= 0) return 'IN';
+    return 'HI-Z';
+  }
+  function syncPhonePin() {
+    var label = $('#m-selected-pin'); if (!label) return;
+    label.textContent = phonePin + ' · ' + (PIN_GPIO[phonePin] || '');
+    var roleSel = $('#m-pin-role'); var toggle = $('#m-pin-toggle span');
+    var p = (lastPins || []).filter(function (x) { return x.name === phonePin; })[0];
+    if (!p) {
+      if (roleSel) roleSel.value = 'HI-Z';
+      if (toggle) toggle.textContent = 'Unused';
+      return;
+    }
+    if (roleSel) roleSel.value = pinRoleValue(p.dir);
+    if (toggle) toggle.textContent = p.value;
+  }
   function updatePins(pins) {
     var tbody = $('#m-panel-xmao tbody'); if (!tbody) return;
-    var by = {}; (pins || []).forEach(function (p) { by[p.name] = p; });
+    lastPins = pins || [];
+    var by = {}; lastPins.forEach(function (p) { by[p.name] = p; });
     var names = PIN_ORDER.slice(); ['LEDR', 'LEDG', 'LEDB', 'NEOPIX'].forEach(function (n) { if (by[n]) names.push(n); });
     tbody.innerHTML = names.map(function (n, idx) {
       var p = by[n]; var active = !!p;
@@ -180,6 +230,7 @@
         + '<td class="px-gutter-md py-gutter-sm ' + (active ? 'text-dark-on-surface' : 'text-dark-on-surface-variant') + '"><span data-design-text-token="mono-sm">' + esc(p ? p.dir : 'HI-Z') + '</span></td>'
         + '<td class="px-gutter-md py-gutter-sm ' + (active ? 'text-dark-tertiary' : 'text-dark-on-surface-variant') + ' text-right"><span data-design-text-token="mono-sm">' + esc(p ? (p.value + ' · ' + p.activity) : 'Unused') + '</span></td></tr>';
     }).join('');
+    syncPhonePin();
   }
   function updateCycle(stats) {
     var c = $('#m-cycle');
@@ -409,16 +460,41 @@
     { name: 'Analog & Time', items: [['sense', 'sense(pin)', 'Raw 12-bit ADC 0..4095 on D0..D3.', 'sense('], ['volt', 'volt(pin)', 'ADC voltage in millivolts.', 'volt('], ['fever', 'fever()', 'On-die temperature in Celsius.', 'fever()'], ['rest', 'rest(ms)', 'Sleep in milliseconds.', 'rest('], ['tick', 'tick()', 'Milliseconds since boot.', 'tick()'], ['mote', 'mote()', 'Microseconds since boot.', 'mote()'], ['reboot', 'reboot()', 'Reset the microcontroller.', 'reboot()']] },
     { name: 'UART', items: [['yell', 'yell(value, ...)', 'Print values then newline.', 'yell('], ['uartopen', 'uartopen(tx, rx, baud)', 'UART0 on D6/D7.', 'uartopen('], ['uartput', 'uartput(byte)', 'Send one byte.', 'uartput('], ['uartget', 'uartget()', 'Read one byte or -1.', 'uartget()'], ['uarttext', 'uarttext(text)', 'Send text.', 'uarttext(']] },
     { name: 'I2C', items: [['wire', 'wire(sda, scl, hz)', 'Start software I2C (D4, D5 by default).', 'wire('], ['tell', 'tell(addr, byte, ...)', 'I2C write bytes.', 'tell('], ['fetch', 'fetch(addr, reg, count)', 'I2C register read list.', 'fetch('], ['hear', 'hear(addr, count)', 'Raw I2C read list.', 'hear('], ['ping', 'ping(addr)', 'I2C ACK check, 1 or 0.', 'ping('], ['sniff', 'sniff()', 'Scan I2C addresses 0x08..0x77.', 'sniff()']] },
-    { name: 'SPI & PIO0', items: [['spinew', 'spinew(sck, miso, mosi, hz)', 'SPI0 on D8/D9/D10.', 'spinew('], ['spixfer', 'spixfer(byte)', 'Transfer one SPI byte.', 'spixfer(']] },
+    { name: 'SPI & NeoPixel', items: [['spinew', 'spinew(sck, miso, mosi, hz)', 'SPI0 on D8/D9/D10.', 'spinew('], ['spixfer', 'spixfer(byte)', 'Transfer one SPI byte.', 'spixfer(']] },
     { name: 'NeoPixel', items: [['neoset', 'neoset(pin, count)', 'WS2812 strip 1..64 pixels; NEOPIX powers NEOPWR.', 'neoset('], ['neopaint', 'neopaint(pin, index, r, g, b)', 'Set pixel RGB 0..255.', 'neopaint('], ['neoshow', 'neoshow(pin)', 'Latch the strip with WS2812 timing.', 'neoshow('], ['neoclear', 'neoclear(pin)', 'Clear pixels and show.', 'neoclear('], ['neobright', 'neobright(pin, percent)', 'Scale brightness 0..100.', 'neobright(']] },
     { name: 'Lists, Math', items: [['count', 'count(value)', 'Length of list or string.', 'count('], ['push', 'push(list, value)', 'Append a number.', 'push('], ['whole', 'whole(value)', 'Truncate toward zero.', 'whole('], ['real', 'real(value)', 'Convert to number.', 'real('], ['text', 'text(value)', 'Convert to text.', 'text('], ['bind', 'bind(value, low, high)', 'Clamp a number.', 'bind('], ['mix', 'mix(a, b, t)', 'Linear mix.', 'mix('], ['roll', 'roll(n)', 'Random integer 0..n-1.', 'roll('], ['sow', 'sow(seed)', 'Seed random.', 'sow('], ['root', 'root(x)', 'Square root.', 'root('], ['sine', 'sine(degrees)', 'Sine in degrees.', 'sine('], ['cosine', 'cosine(degrees)', 'Cosine in degrees.', 'cosine(']] }
   ];
-  var FOG_ITEMS = [['use Halo', 'halo(pin, count, phase)', 'Built-in Fog helper for a rotating rainbow strip.', 'use Halo'], ['use Beacon', 'beacon(pin, times, on_ms, off_ms)', 'Built-in Fog helper to blink a pin.', 'use Beacon']];
+  // Rows use [key, signature, doc, insert-text].
+  var ALIAS_ITEMS = [
+    ['start', 'Setup { ... } / Start { ... }', 'Runs once at startup. Same as State.', 'Setup {\n  \n}'],
+    ['forever', 'Forever { ... }', 'Loops after Setup. Same as Pool.', 'Forever {\n  \n}'],
+    ['let', 'let x = 0 / var x = 0', 'Declare a variable. Same as hold.', 'let '],
+    ['fn', 'fn name() { ... }', 'Define a helper. Also func and def. Same as craft.', 'fn '],
+    ['if', 'if cond { ... } else { ... }', 'Conditional with elif, else and otherwise.', 'if '],
+    ['while', 'while cond { } / until cond { }', 'Loop while true, or until true.', 'while '],
+    ['loop', 'loop { ... }', 'Repeat forever until break.', 'loop {\n  \n}'],
+    ['repeat', 'repeat n as i { ... }', 'Repeat n times. Same as ring.', 'repeat '],
+    ['break', 'break / continue', 'Leave or skip a loop. Same as halt / skip.', 'break'],
+    ['return', 'return value', 'Leave a helper with a value. Same as give.', 'return '],
+    ['onoff', 'on(pin) / off(pin)', 'Turn a pin on or off. Sets it to output automatically.', 'on('],
+    ['write', 'write(pin, value) / read(pin)', 'Digital write and read. Same as lume and grab.', 'write('],
+    ['mode', 'mode(pin, output)', 'Pin mode: input, output, pullup, pulldown.', 'mode('],
+    ['print', 'print(...) / say(...)', 'Print to the console. Same as yell.', 'print('],
+    ['sleep', 'wait(ms) / sleep(ms) / delay(ms)', 'Sleep in milliseconds. Same as rest.', 'sleep('],
+    ['math', 'sin / cos / sqrt', 'Math helpers. Same as sine, cosine and root.', 'sin('],
+    ['random', 'random(n) / seed(n)', 'Random 0..n-1 and seed. Same as roll and sow.', 'random('],
+    ['values', 'true / false / yes / no / high / low', 'Truth words. high/yes/on = 1, low/no/off = 0.', 'high'],
+    ['ops', '&& || ! x++ x--', 'C-style and, or, not, increment and decrement.', '&&'],
+    ['pins', 'LED / NEOPIXEL', 'Short pin names: LED means LEDR, NEOPIXEL means NEOPIX.', 'LED'],
+    ['comment', '// comment', 'Line comment. Same as #.', '// ']
+  ];
+  var FOG_ITEMS = [['use Halo', 'halo(pin, count, phase)', 'Built-in Fog helper for a rotating rainbow strip.', 'use Halo'], ['use Beacon', 'beacon(pin, times, on_ms, off_ms)', 'Built-in Fog helper to blink a pin.', 'use Beacon'], ['use Npxlm', 'pxlcolor("red") / pxlwrite(100, 0, 0)', 'NPXLM Fog: NeoPixel named colour and 0..100 brightness.', 'use Npxlm\npxlcolor("red")'], ['use Npxlm', 'pxlrgb(speed, seconds)', 'NPXLM Fog: NeoPixel hue rainbow, speed 1..10.', 'pxlrgb(5, 2)'], ['use Npxlm', 'pwmcolor("blue") / pwmwrite(80, 10, 50)', 'NPXLM Fog: onboard PWM RGB named colour and 0..100 brightness.', 'pwmcolor("blue")'], ['use Npxlm', 'pwmrgb(speed, seconds)', 'NPXLM Fog: onboard PWM RGB hue rainbow, speed 1..10.', 'pwmrgb(5, 2)'], ['use Npxlm', 'pxloff() / pwmoff()', 'NPXLM Fog: turn the NeoPixel or PWM RGB LED off.', 'pwmoff()']];
   function showFunctionGroup(groupName) {
     var body = $('#m-fn-body'); if (!body) return;
     $$('.wb-chip[data-fn-group]').forEach(function (c) { c.classList.toggle('active', c.getAttribute('data-fn-group') === groupName); });
     var items = [];
-    if (groupName === 'Fogs') { FOG_ITEMS.forEach(function (f) { items.push(f); }); (BOOT.fogs || []).forEach(function (n) { items.push(['use ' + n, 'Fog ' + n, 'Fog from app fogs/' + n + '.fog.', 'use ' + n]); }); }
+    if (groupName === 'Easy words') { items = ALIAS_ITEMS; }
+    else if (groupName === 'Fogs') { FOG_ITEMS.forEach(function (f) { items.push(f); }); (BOOT.fogs || []).forEach(function (n) { items.push(['use ' + n, 'Fog ' + n, 'Fog from app fogs/' + n + '.fog.', 'use ' + n]); }); }
     else { var g = FN_GROUPS.filter(function (x) { return x.name === groupName; })[0]; items = g ? g.items : []; }
     body.innerHTML = '<div class="wb-muted" style="margin-bottom:8px;">Tap a row to insert it into the editor.</div><div class="wb-list">' + items.map(function (fn) {
       return '<button type="button" class="wb-fn-row" data-insert="' + esc(fn[3]) + '" style="text-align:left;cursor:pointer;"><span class="sig">' + esc(fn[1]) + '</span><span class="doc">' + esc(fn[2]) + '</span></button>';
@@ -427,7 +503,7 @@
   }
   function showFunctionsModal() {
     var body = document.createElement('div');
-    var groups = FN_GROUPS.map(function (g) { return g.name; }).concat(['Fogs']);
+    var groups = FN_GROUPS.map(function (g) { return g.name; }).concat(['Easy words', 'Fogs']);
     body.innerHTML = '<div class="wb-chips">' + groups.map(function (g) { return '<button type="button" class="wb-chip" data-fn-group="' + esc(g) + '">' + esc(g) + '</button>'; }).join('') + '</div><div id="m-fn-body"></div>';
     openModal({ title: 'Functions', subtitle: 'built-ins + Fogs', body: body, actions: [{ label: 'Close', primary: true }] });
     $$('.wb-chip[data-fn-group]', body).forEach(function (chip) { chip.addEventListener('click', function () { showFunctionGroup(chip.getAttribute('data-fn-group')); }); });
@@ -438,7 +514,8 @@
       + '<div class="wb-kv"><span class="k">Program</span><span class="v">State { } runs once; Pool { } loops.</span></div>'
       + '<div class="wb-kv"><span class="k">Crafts</span><span class="v">craft name(a, b) { give value }</span></div>'
       + '<div class="wb-kv"><span class="k">Fogs</span><span class="v">Fog Name { craft fn(...) { ... } } · use Name</span></div>'
-      + '<div class="wb-kv"><span class="k">Control</span><span class="v">hold x = 0 · when cond { } · while cond { } · ring n as i { } · give value</span></div>'
+      + '<div class="wb-kv"><span class="k">Control</span><span class="v">hold/let x = 0 · when/if cond { } · while/during cond { } · ring/repeat n as i { } · give/return value</span></div>'
+      + '<div class="wb-kv"><span class="k">Easy syntax</span><span class="v">Setup / Forever · print · sleep · on(pin) / off(pin) · && || ! · x++ · break / continue</span></div>'
       + '<div class="wb-kv"><span class="k">Pins</span><span class="v">D0..D10 · LEDR LEDG LEDB · NEOPIX · NEOPWR · look / drive / rise / fall</span></div>'
       + '<div class="wb-kv"><span class="k">D0..D3</span><span class="v">GPIO26..29 · ADC0..3 · PWM5A/5B/6A/6B</span></div>'
       + '<div class="wb-kv"><span class="k">D4 / D5</span><span class="v">GPIO6 / GPIO7 · software I2C SDA/SCL</span></div>'
@@ -446,9 +523,63 @@
       + '<div class="wb-kv"><span class="k">D8 / D9 / D10</span><span class="v">GPIO2 SCK · GPIO4 MISO · GPIO3 MOSI</span></div>'
       + '<div class="wb-kv"><span class="k">Onboard</span><span class="v">NEOPIX GPIO12 + NEOPWR GPIO11 · LEDR 17 · LEDG 16 · LEDB 25 (active-LOW)</span></div>'
       + '<div class="wb-kv"><span class="k">Limits</span><span class="v">200 functions · 48 globals · 12 lists × 32 · 1024 B strings · 264 KB RAM · 2 MB flash</span></div>'
-      + '<p style="margin-top:10px;">Console is UART0 on D6/D7. USB CDC is not part of S6F0M v' + esc(BOOT.version) + ' firmware.</p>';
+      + '<p style="margin-top:10px;">Console is USB CDC 2e8a:000a and UART0 on D6/D7. Every S6F0M program supports 1200-baud BOOTSEL touch and sends startup RAM data.</p>';
     openModal({ title: 'Docs', subtitle: 's6f0m · xiao rp2040', body: body, actions: [{ label: 'Close', primary: true }] });
   }
+
+  // ---------------------------------------------------------------- Shortcuts
+  function showShortcutsModal() {
+    var keys = [
+      ['Ctrl + Enter / F5', 'Run simulation'],
+      ['Ctrl + S', 'Save .mfbs'],
+      ['Ctrl + Shift + S', 'Save As'],
+      ['Ctrl + O', 'Open .mfbs'],
+      ['Ctrl + N', 'New file'],
+      ['Ctrl + B', 'Build UF2'],
+      ['Ctrl + /', 'Toggle # comment'],
+      ['Ctrl + R', 'Reset simulation and run'],
+      ['Shift + F5 / F10', 'Halt / step (with a keyboard)'],
+      ['F1', 'This shortcut list'],
+      ['Esc', 'Close pop-up']
+    ];
+    var body = '<p>These keys work with a hardware or Bluetooth keyboard. The transport buttons work by touch on a phone.</p>'
+      + '<div class="wb-list">' + keys.map(function (k) {
+        return '<div class="wb-kv"><span class="k">' + esc(k[1]) + '</span><span class="v"><kbd class="wb-kbd">' + esc(k[0]) + '</kbd></span></div>';
+      }).join('') + '</div>';
+    openModal({ title: 'Keyboard Shortcuts', subtitle: 'phone workbench', body: body, actions: [{ label: 'Close', primary: true }] });
+  }
+  function handlePhoneShortcut(action) {
+    switch (action) {
+      case 'run': runSim(); break;
+      case 'halt': { var h = $('#m-btn-halt'); if (h) h.click(); break; }
+      case 'step': { var s = $('#m-btn-step'); if (s) s.click(); break; }
+      case 'reset': { var r = $('#m-btn-reset'); if (r) r.click(); break; }
+      case 'save': doSave(false); break;
+      case 'save_as': doSave(true); break;
+      case 'open': doOpen(); break;
+      case 'new': doNew(); break;
+      case 'build': doBuild(); break;
+      case 'comment': toggleComment(); break;
+      case 'shortcuts': showShortcutsModal(); break;
+    }
+  }
+  window.__s6Shortcut = handlePhoneShortcut;
+  window.addEventListener('keydown', function (e) {
+    var mod = e.ctrlKey || e.metaKey;
+    var k = (e.key || '').toLowerCase();
+    if (e.key === 'F5') { e.preventDefault(); handlePhoneShortcut(e.shiftKey ? 'halt' : 'run'); return; }
+    if (e.key === 'F10') { e.preventDefault(); handlePhoneShortcut('step'); return; }
+    if (e.key === 'F1') { e.preventDefault(); handlePhoneShortcut('shortcuts'); return; }
+    if (e.key === 'Escape' && activeModal) { closeModal(); return; }
+    if (!mod || e.altKey) return;
+    if (k === 's') { e.preventDefault(); e.stopPropagation(); handlePhoneShortcut(e.shiftKey ? 'save_as' : 'save'); }
+    else if (k === 'o') { e.preventDefault(); e.stopPropagation(); handlePhoneShortcut('open'); }
+    else if (k === 'n') { e.preventDefault(); e.stopPropagation(); handlePhoneShortcut('new'); }
+    else if (k === 'enter') { e.preventDefault(); e.stopPropagation(); handlePhoneShortcut('run'); }
+    else if (k === 'b') { e.preventDefault(); e.stopPropagation(); handlePhoneShortcut('build'); }
+    else if (k === 'r') { e.preventDefault(); e.stopPropagation(); handlePhoneShortcut('reset'); }
+    else if (k === '/') { e.preventDefault(); e.stopPropagation(); handlePhoneShortcut('comment'); }
+  });
 
   // ---------------------------------------------------------------- Miles menu
   function openMilesMenu() {
@@ -463,6 +594,7 @@
       ['Wipe', 'delete_sweep', 'Erase RP2040 flash', showWipeModal],
       ['Build UF2', 'memory', 'Compile and save a .uf2', doBuild],
       ['Functions', 'function', 'All built-ins and Fogs', showFunctionsModal],
+      ['Shortcuts', 'keyboard', 'Keyboard shortcuts', showShortcutsModal],
       ['Docs', 'menu_book', 'Language and pin map', showDocsModal]
     ];
     var body = '<div class="wb-grid2">' + items.map(function (it, i) {
@@ -518,6 +650,17 @@
     });
   }
 
+  function wireExtraUI() {
+    $$('.m-pad[data-mpin]').forEach(function (pad) {
+      pad.addEventListener('click', function () {
+        phonePin = pad.getAttribute('data-mpin') || 'D0';
+        syncPhonePin();
+      });
+    });
+    var roleSel = $('#m-pin-role');
+    if (roleSel) roleSel.addEventListener('change', function () { syncPhonePin(); });
+  }
+
   async function boot() {
     setupHeader();
     if (hasHost) {
@@ -531,12 +674,15 @@
     setupEditor();
     setupTransport();
     setupRepl();
+    wireExtraUI();
     if (uartLog) uartLog.innerHTML = '';
     appendLog('[workbench] S6F0M Workbench v' + (BOOT.version || '0.1.0') + ' · ' + (hasHost ? 'Rust native core' : 'preview'), 'wb-log-ice');
     appendLog('[workbench] last edited file: ' + currentName, 'wb-log-dim');
     appendLog('[workbench] Run compiles and simulates with the Rust VM. Miles has Files, Build UF2, Boards, Serial, Wipe, Functions and Docs.', 'wb-log-dim');
     updatePins([]);
     refreshBoards(false);
+    // Fill Memory, XMAO and pin status with real simulation data on launch.
+    if (hasHost) runSim();
     setInterval(function () { if (hasHost && !activeModal && !serialOn) refreshBoards(false); }, 4000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

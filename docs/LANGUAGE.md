@@ -16,11 +16,63 @@ Pool {                    # loops forever after State
 }
 ```
 
-`State` and `Pool` are optional individually, but a program needs at least one entry block to do work. Function budget = 48 API functions (46 built-ins + 2 Fog helpers) + Fog helpers pulled in + your `craft` functions + State + Pool. Maximum 200.
+`State` and `Pool` are optional individually, but a program needs at least one entry block to do work. Function budget = 60 API functions (46 built-ins + 14 built-in Fog helpers: Halo 1, Beacon 1, Npxlm 12) + your `craft` functions (including crafts pulled in with `use`) + State + Pool. Maximum 200. A program with State + Pool uses 62/200; a program that uses Npxlm uses 74/200.
+
+## Easy words (for beginners)
+
+The same language accepts friendlier words. They compile to the same bytecode, so the function budget does not change.
+
+| Common word | Same as | Meaning |
+|---|---|---|
+| `Setup { }` / `Start { }` / `Begin { }` | `State { }` | Runs once at startup |
+| `Forever { }` | `Pool { }` | Loops forever after Setup |
+| `let` / `var` | `hold` | Declare a variable (`let x = 0` or global `let ticks = 0`) |
+| `fn` / `func` / `def` | `craft` | Define a helper function |
+| `when` / `if` | `when` | Conditional; `elif`, `else`, `otherwise` branches |
+| `repeat N { }` | `ring N { }` | Repeat without a counter (add `as i` to use a counter) |
+| `loop { }` | `while 1 { }` | Loop forever |
+| `until cond { }` | `while not cond { }` | Loop until the condition is true |
+| `during cond { }` | `while cond { }` | Same as `while` |
+| `break` / `halt` | `halt` | Leave the current loop |
+| `continue` / `skip` | `skip` | Jump to the next loop pass |
+| `return` | `give` | Return from a helper function |
+| `x++` / `x--` | `x += 1` / `x -= 1` | Increment or decrement a variable |
+| `&&` / `||` / `!` | `and` / `or` / `not` | Boolean operators |
+| `on` / `off` | `1` / `0` | Boolean true / false |
+
+Aliases for built-ins: `print` or `say` = `yell`; `sleep`, `wait`, `delay` = `rest`; `mode` = `knot`; `write` = `lume`; `read` = `grab`; `toggle` = `flip`; `sin` = `sine`; `cos` = `cosine`; `sqrt` = `root`; `random` = `roll`; `seed` = `sow`.
+
+Constants: `true`/`on`/`yes`/`high` = 1; `false`/`off`/`no`/`low` = 0. Pin and mode aliases: `LED` = `LEDR`, `NEOPIXEL` = `NEOPIX`, `input` = `look`, `output` = `drive`, `pullup`/`up` = `rise`, `pulldown`/`down` = `fall`. Pin names are case-insensitive.
+
+```s6
+let ticks = 0
+
+Setup {
+  say("ready")
+  mode(LED, output)
+}
+
+Forever {
+  ticks++
+  on(LED)
+  print("tick", ticks)
+  sleep(500ms)
+  off(LED)
+  if ticks > 3 && ticks < 6 {
+    print("middle")
+  } elif ticks == 6 {
+    print("six")
+  } otherwise {
+    print("other")
+  }
+}
+```
+
+See `examples/easy.s6` for a complete working file.
 
 ## Values and expressions
 
-- Numbers are 32-bit floats. `1`, `2.5`, `0x1F`, `100k` (100000), `600ms` (0.6), `1kohm` (1000), `2khz` (2000) are valid.
+- Numbers are 32-bit floats. `1`, `2.5`, `0x1F`, `100k` (100000), `600ms` (600, milliseconds), `2s` (2000) are valid. Supported number suffixes are `ms`, `s` and `k`.
 - Truth: `0` and `unit` are false; non-zero and text are true.
 - Operators: `+ - * / %`, comparisons `== != < <= > >=`, logic `and or not`, bitwise `& | ^ << >> ~`.
 - Lists: `[1, 2, 3]`, index with `list[0]` (read/write). `count`, `push` work on lists. A list is one of 12 pool lists of up to 32 numbers. List values copy on assignment.
@@ -99,6 +151,45 @@ Built-in Fog helpers:
 
 - `halo(pin, count, phase)` — paints a rainbow around `count` pixels at `phase` degrees.
 - `beacon(pin, times, on_ms, off_ms)` — configures `pin` as drive and blinks it.
+- `Npxlm` — NPXLM converted to S6F0M (see below).
+
+## Npxlm Fog (converted from NPXLM)
+
+`fogs/Npxlm.fog` is a full conversion of the two NPXLM Arduino classes: `pxl` (onboard WS2812 NeoPixel, power NEOPWR/GPIO11, data NEOPIX/GPIO12, GRB, 800 kHz PIO) and `pxlp` (onboard common-anode PWM RGB LED, R=LEDR/17, G=LEDG/16, B=LEDB/25).
+
+```s6
+use Npxlm
+
+Setup {
+  pxlcolor("cyan")        # NeoPixel named colour
+  pwmwrite(80, 10, 50)    # onboard PWM RGB, 0..100
+}
+
+Pool {
+  pxlrgb(5, 2)            # NeoPixel hue rainbow, speed 5, 2 seconds
+  pwmrgb(5, 2)            # PWM RGB hue rainbow, speed 5, 2 seconds
+  pxlcolor("green")
+  pwmcolor("orange")
+  rest(1000)
+}
+```
+
+| Craft | Same as NPXLM | Behaviour |
+|---|---|---|
+| `pxlpin(power, data)` | `pxl::pin` | Power pin HIGH, wait 1 ms, set up one pixel, send black. |
+| `pxlraw(r, g, b)` | internal `_sendColor` | Raw 0..255 frame to the onboard NeoPixel (GRB order handled by firmware). |
+| `pxlwrite(r, g, b)` | `pxl::write` | Percent 0..100 per channel, scaled by 255/100 and clamped. |
+| `pxlshow(pin, r, g, b)` | strip write | Raw 0..255 frame to a strip already set up with `neoset(pin, count)` or `pxlpin`. |
+| `pxlcolor(name)` | `pxl::setColor` | Named colour: `red`, `green`, `blue`, `white`, `yellow`, `purple`, `cyan`, `orange`. Unknown names turn the LED off. |
+| `pxloff()` | black frame | Turns the onboard NeoPixel off. |
+| `pxlrgb(speed, seconds)` | `pxl::rgb` | Hue rainbow for `seconds`; speed 1 (80 ms/step, 1 degree) to 10 (8 ms/step, 5 degrees). |
+| `pwmwrite(r, g, b)` | `pxlp::write` | Onboard PWM RGB, percent 0..100. `tint()` applies active-LOW polarity. |
+| `pwmcolor(name)` | `pxlp::setColor` | Named colour on the onboard PWM RGB LED. |
+| `pwmoff()` | black | Turns the onboard PWM RGB LED off. |
+| `pwmrgb(speed, seconds)` | `pxlp::rgb` | Hue rainbow on the onboard PWM RGB LED. |
+| `pwmcustom(rpin, gpin, bpin, r, g, b)` | `pxlp::pin` + `write` | External common-anode PWM pins; uses `glow(pin, 100 - brightness)`. |
+
+Colour names are lowercase. The rainbow hue restarts at 0 on each call because Fog crafts have no private state. Every craft counts toward the function budget (Npxlm adds 12, so 74/200).
 
 ## Pin names and modes
 
@@ -117,6 +208,9 @@ See the table in the root README. Notes:
 - `wire(sda, scl, hz)` starts software I2C (default D4/D5, 100 kHz). `tell` writes bytes, `fetch` reads a register, `hear` does a raw read, `ping` checks an address, `sniff` scans 0x08..0x77. Data calls must call `wire` first; the simulator auto-initializes default pins, firmware requires `wire`.
 - `spinew` only accepts D8=SCK, D9=MISO, D10=MOSI.
 - `uartopen` only accepts TX=D6 and RX=D7 on the XIAO RP2040; the console defaults to 115200 8N1.
+- Firmware v0.2 sends `yell` / `print` text to USB CDC (VID `0x2e8a`, PID `0x000a`, 115200 8N1) and mirrors it to UART0 on D6/D7 when the transmit FIFO has space. Opening the USB port at 1200 baud makes the firmware reboot into BOOTSEL (`RPI-RP2`). At startup the firmware prints a banner and a telemetry line with RAM, module size and function count.
+- The board can also be driven from the Workbench **Lights** tab. The simulator accepts a `light` object in a `run` call and returns the current LED values in `lights`; the host sends a new `run` on every hue or brightness change.
+- Pin and mode aliases: `LED` = `LEDR`, `NEOPIXEL` = `NEOPIX`; `input` = `look`, `output` = `drive`, `pullup`/`up` = `rise`, `pulldown`/`down` = `fall`.
 - NeoPixel strips: `neoset(pin, count)` once, then `neopaint(pin, index, r, g, b)`, optional `neobright(pin, percent)`, `neoshow(pin)`, `neoclear(pin)`. `NEOPIX` also drives `NEOPWR` (GPIO11) HIGH.
 
 ## Errors and diagnostics

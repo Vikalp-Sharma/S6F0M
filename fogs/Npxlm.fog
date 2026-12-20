@@ -1,0 +1,226 @@
+# NPXLM for S6F0M
+# Converted from Vikalp-Sharma/NPXLM (pxl NeoPixel + pxlp common-anode PWM RGB)
+# for the Seeed Studio XIAO RP2040.
+#
+# Onboard defaults:
+#   NeoPixel: power = NEOPWR (GPIO11), data = NEOPIX (GPIO12), GRB, 800 kHz PIO
+#   PWM RGB : R = LEDR (17), G = LEDG (16), B = LEDB (25), active-LOW
+#
+# Quick start:
+#   use Npxlm
+#   Setup { pxlcolor("cyan") pwmwrite(80, 10, 50) }
+#   Pool  { pxlrgb(5, 2) pwmcolor("orange") rest(1000) }
+
+Fog Npxlm {
+  # pxl.pin(power, data): power pin HIGH, wait 1 ms, set up a 1-pixel strip,
+  # then send black to clear any power-on random colour.
+  craft pxlpin(power, data) {
+    knot(power, drive)
+    lume(power, on)
+    rest(1)
+    neoset(data, 1)
+    neoclear(data)
+  }
+
+  # Send one raw 0..255 RGB frame to the onboard NeoPixel.
+  craft pxlraw(r, g, b) {
+    hold rr = whole(bind(r, 0, 255))
+    hold gg = whole(bind(g, 0, 255))
+    hold bb = whole(bind(b, 0, 255))
+    neoset(NEOPIX, 1)
+    neopaint(NEOPIX, 0, rr, gg, bb)
+    neoshow(NEOPIX)
+  }
+
+  # pxl.write(r, g, b): percentages 0..100, scaled to 0..255 like NPXLM.
+  craft pxlwrite(r, g, b) {
+    hold rr = whole(bind(r, 0, 100) * 255 / 100)
+    hold gg = whole(bind(g, 0, 100) * 255 / 100)
+    hold bb = whole(bind(b, 0, 100) * 255 / 100)
+    pxlraw(rr, gg, bb)
+  }
+
+  # Raw 0..255 write to a strip already set up with neoset(pin, count) or
+  # pxlpin(power, pin) for custom pins.
+  craft pxlshow(pin, r, g, b) {
+    hold rr = whole(bind(r, 0, 255))
+    hold gg = whole(bind(g, 0, 255))
+    hold bb = whole(bind(b, 0, 255))
+    neopaint(pin, 0, rr, gg, bb)
+    neoshow(pin)
+  }
+
+  # pxl.setColor(name): red green blue white yellow purple cyan orange.
+  # Unknown names turn the NeoPixel off.
+  craft pxlcolor(name) {
+    hold r = 0
+    hold g = 0
+    hold b = 0
+    when name == "red" {
+      r = 255
+    } elif name == "green" {
+      g = 255
+    } elif name == "blue" {
+      b = 255
+    } elif name == "white" {
+      r = 255
+      g = 255
+      b = 255
+    } elif name == "yellow" {
+      r = 255
+      g = 255
+    } elif name == "purple" {
+      r = 128
+      b = 128
+    } elif name == "cyan" {
+      g = 255
+      b = 255
+    } elif name == "orange" {
+      r = 255
+      g = 165
+    }
+    pxlraw(r, g, b)
+  }
+
+  # Turn the onboard NeoPixel off.
+  craft pxloff() {
+    neoclear(NEOPIX)
+  }
+
+  # pxl.rgb(speed, seconds): hue rainbow on the onboard NeoPixel.
+  # speed 1 (slow, 80 ms/step, 1 degree) .. 10 (fast, 8 ms/step, 5 degrees).
+  craft pxlrgb(speed, seconds) {
+    hold sp = whole(bind(speed, 1, 10))
+    hold interval = 80 - (sp - 1) * 8
+    hold step = whole(1 + (sp - 1) * 4 / 9)
+    hold t0 = tick()
+    hold duration = seconds * 1000
+    hold hue = 0
+    neoset(NEOPIX, 1)
+    when speed > 0 && seconds > 0 {
+      while tick() - t0 < duration {
+        hue = hue + step
+        hold h = hue - whole(hue / 360) * 360
+        hold sector = whole(h / 60)
+        hold frac = (h - sector * 60) * 255 / 60
+        hold r = 0
+        hold g = 0
+        hold b = 0
+        when sector == 0 {
+          r = 255
+          g = frac
+        } elif sector == 1 {
+          r = 255 - frac
+          g = 255
+        } elif sector == 2 {
+          g = 255
+          b = frac
+        } elif sector == 3 {
+          g = 255 - frac
+          b = 255
+        } elif sector == 4 {
+          r = frac
+          b = 255
+        } otherwise {
+          r = 255
+          b = 255 - frac
+        }
+        neopaint(NEOPIX, 0, whole(r), whole(g), whole(b))
+        neoshow(NEOPIX)
+        rest(interval)
+      }
+    }
+  }
+
+  # pxlp.write(r, g, b): onboard PWM RGB, percentages 0..100.
+  # tint() handles the active-LOW common-anode wiring on LEDR/LEDG/LEDB.
+  craft pwmwrite(r, g, b) {
+    tint(bind(r, 0, 100), bind(g, 0, 100), bind(b, 0, 100))
+  }
+
+  # pxlp.setColor(name): red green blue white yellow purple cyan orange.
+  craft pwmcolor(name) {
+    hold r = 0
+    hold g = 0
+    hold b = 0
+    when name == "red" {
+      r = 100
+    } elif name == "green" {
+      g = 100
+    } elif name == "blue" {
+      b = 100
+    } elif name == "white" {
+      r = 100
+      g = 100
+      b = 100
+    } elif name == "yellow" {
+      r = 100
+      g = 100
+    } elif name == "purple" {
+      r = 50
+      b = 50
+    } elif name == "cyan" {
+      g = 100
+      b = 100
+    } elif name == "orange" {
+      r = 100
+      g = 65
+    }
+    tint(r, g, b)
+  }
+
+  # Turn the onboard PWM RGB LED off.
+  craft pwmoff() {
+    tint(0, 0, 0)
+  }
+
+  # pxlp.rgb(speed, seconds): hue rainbow on the onboard PWM RGB LED.
+  craft pwmrgb(speed, seconds) {
+    hold sp = whole(bind(speed, 1, 10))
+    hold interval = 80 - (sp - 1) * 8
+    hold step = whole(1 + (sp - 1) * 4 / 9)
+    hold t0 = tick()
+    hold duration = seconds * 1000
+    hold hue = 0
+    when speed > 0 && seconds > 0 {
+      while tick() - t0 < duration {
+        hue = hue + step
+        hold h = hue - whole(hue / 360) * 360
+        hold sector = whole(h / 60)
+        hold frac = (h - sector * 60) * 255 / 60
+        hold r = 0
+        hold g = 0
+        hold b = 0
+        when sector == 0 {
+          r = 255
+          g = frac
+        } elif sector == 1 {
+          r = 255 - frac
+          g = 255
+        } elif sector == 2 {
+          g = 255
+          b = frac
+        } elif sector == 3 {
+          g = 255 - frac
+          b = 255
+        } elif sector == 4 {
+          r = frac
+          b = 255
+        } otherwise {
+          r = 255
+          b = 255 - frac
+        }
+        tint(r * 100 / 255, g * 100 / 255, b * 100 / 255)
+        rest(interval)
+      }
+    }
+  }
+
+  # pxlp.pin() override for three external common-anode PWM pins.
+  # glow() drives a normal GPIO duty; 100 - brightness gives common-anode polarity.
+  craft pwmcustom(rpin, gpin, bpin, r, g, b) {
+    glow(rpin, 100 - bind(r, 0, 100))
+    glow(gpin, 100 - bind(g, 0, 100))
+    glow(bpin, 100 - bind(b, 0, 100))
+  }
+}

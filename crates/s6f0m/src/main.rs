@@ -129,9 +129,8 @@ fn compile_or_print(path: &str) -> Result<Compiled, u8> {
 fn print_compile_summary(c: &Compiled) {
     let s = &c.stats;
     println!(
-        "compiled: {} built-ins + {} Fog helpers + {} program crafts + {} entry blocks = {}/{} functions",
+        "compiled: {} API fns (built-ins + Fog helpers) + {} program crafts + {} entry blocks = {}/{} functions",
         s.api_functions,
-        s.program_crafts,
         s.program_crafts,
         s.entries,
         s.total_functions,
@@ -202,7 +201,8 @@ fn cmd_build(args: &[String]) -> Result<u8, String> {
         uf2.len() / 512
     );
     println!("Flash: hold BOOT, plug USB, copy the .uf2 to the RPI-RP2 drive.");
-    println!("Console: UART0 on D6/TX and D7/RX at 115200 8N1 (USB CDC is not part of v{VERSION}).");
+    println!("Console: USB CDC 2e8a:000a at 115200 8N1 + UART0 on D6/TX and D7/RX at 115200 8N1.");
+    println!("Auto: 1200-baud serial touch enters BOOTSEL; every program sends RAM/flash telemetry at startup.");
     Ok(0)
 }
 

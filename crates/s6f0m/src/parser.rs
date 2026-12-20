@@ -30,8 +30,11 @@ struct Parser {
 fn is_reserved(word: &str) -> bool {
     matches!(
         word,
-        "state" | "pool" | "fog" | "use" | "hold" | "craft" | "set" | "when" | "else" | "ring"
-            | "as" | "during" | "halt" | "skip" | "give" | "true" | "false" | "on" | "off"
+        "state" | "setup" | "start" | "begin" | "pool" | "forever" | "fog" | "use"
+            | "hold" | "let" | "var" | "craft" | "fn" | "func" | "def" | "set"
+            | "when" | "if" | "else" | "elif" | "otherwise" | "ring" | "repeat"
+            | "as" | "during" | "while" | "until" | "loop" | "halt" | "break"
+            | "skip" | "continue" | "give" | "return" | "true" | "false" | "on" | "off"
             | "and" | "or" | "not" | "look" | "drive" | "rise" | "fall"
     )
 }
@@ -150,7 +153,7 @@ impl Parser {
         let t = self.peek().clone();
         let word = match &t.kind {
             Tok::Word(w) => w.to_ascii_lowercase(),
-            other => return self.err(format!("expected State, Pool, Fog, use, hold or craft, found {}", describe(other))),
+            other => return self.err(format!("expected State/Start, Pool/Loop, Fog, use, hold or craft, found {}", describe(other))),
         };
         let sp = Sp { line: t.line, col: t.col };
         match word.as_str() {
@@ -176,7 +179,7 @@ impl Parser {
                 self.advance();
                 Ok(Item::Fog { name, items, sp })
             }
-            "hold" => {
+            "hold" | "let" | "var" => {
                 self.advance();
                 let (name, nsp) = self.take_name("variable")?;
                 let init = if self.peek().kind == Tok::Eq {
@@ -187,7 +190,7 @@ impl Parser {
                 };
                 Ok(Item::Global { name, init, sp: nsp })
             }
-            "craft" => {
+            "craft" | "fn" | "func" | "def" => {
                 self.advance();
                 let (name, fsp) = self.take_func_name("craft")?;
                 self.expect(&Tok::LParen, "'(' after craft name")?;
@@ -210,13 +213,14 @@ impl Parser {
                 let body = self.parse_block()?;
                 Ok(Item::Craft { name, params, body, sp: fsp })
             }
-            "state" | "pool" => {
+            "state" | "setup" | "start" | "begin" | "pool" | "forever" => {
+                let is_state = matches!(word.as_str(), "state" | "setup" | "start" | "begin");
                 if in_fog {
-                    return self.err(format!("{} cannot be inside a Fog", if word == "state" { "State" } else { "Pool" }));
+                    return self.err(format!("{} cannot be inside a Fog", if is_state { "State" } else { "Pool" }));
                 }
                 self.advance();
                 let body = self.parse_block()?;
-                if word == "state" {
+                if is_state {
                     Ok(Item::State { body, sp })
                 } else {
                     Ok(Item::Pool { body, sp })
@@ -245,7 +249,7 @@ impl Parser {
         if let Tok::Word(w) = &t.kind {
             let lw = w.to_ascii_lowercase();
             match lw.as_str() {
-                "hold" => {
+                "hold" | "let" | "var" => {
                     self.advance();
                     let (name, nsp) = self.take_name("variable")?;
                     let init = if self.peek().kind == Tok::Eq {
@@ -263,16 +267,25 @@ impl Parser {
                     let value = self.parse_expr()?;
                     return Ok(Stmt::new(StmtKind::Assign { name, op, value }, nsp));
                 }
-                "when" => {
+                "when" | "if" => {
                     self.advance();
                     let cond = self.parse_expr()?;
                     let then_body = self.parse_block()?;
                     let mut elifs = Vec::new();
                     let mut else_body = None;
                     loop {
-                        if self.is_word("else") {
+                        if self.is_word("elif") {
                             let et = self.advance();
-                            if self.is_word("when") {
+                            let ec = self.parse_expr()?;
+                            let eb = self.parse_block()?;
+                            elifs.push((ec, eb, Sp { line: et.line, col: et.col }));
+                        } else if self.is_word("otherwise") {
+                            self.advance();
+                            else_body = Some(self.parse_block()?);
+                            break;
+                        } else if self.is_word("else") {
+                            let et = self.advance();
+                            if self.is_word("when") || self.is_word("if") {
                                 self.advance();
                                 let ec = self.parse_expr()?;
                                 let eb = self.parse_block()?;
@@ -287,7 +300,7 @@ impl Parser {
                     }
                     return Ok(Stmt::new(StmtKind::When { cond, then_body, elifs, else_body }, sp));
                 }
-                "ring" => {
+                "ring" | "repeat" => {
                     self.advance();
                     let count = self.parse_expr()?;
                     let var = if self.eat_word("as") {
@@ -298,21 +311,38 @@ impl Parser {
                     let body = self.parse_block()?;
                     return Ok(Stmt::new(StmtKind::Ring { count, var, body }, sp));
                 }
-                "during" => {
+                "during" | "while" => {
                     self.advance();
                     let cond = self.parse_expr()?;
                     let body = self.parse_block()?;
                     return Ok(Stmt::new(StmtKind::During { cond, body }, sp));
                 }
-                "halt" => {
+                "until" => {
+                    self.advance();
+                    let t = self.peek().clone();
+                    let cond = self.parse_expr()?;
+                    let neg = Expr::new(
+                        ExprKind::Unary { op: UnOp::Not, expr: Box::new(cond) },
+                        Sp { line: t.line, col: t.col },
+                    );
+                    let body = self.parse_block()?;
+                    return Ok(Stmt::new(StmtKind::During { cond: neg, body }, sp));
+                }
+                "loop" => {
+                    self.advance();
+                    let body = self.parse_block()?;
+                    let cond = Expr::new(ExprKind::Num(1.0), sp);
+                    return Ok(Stmt::new(StmtKind::During { cond, body }, sp));
+                }
+                "halt" | "break" => {
                     self.advance();
                     return Ok(Stmt::new(StmtKind::Halt, sp));
                 }
-                "skip" => {
+                "skip" | "continue" => {
                     self.advance();
                     return Ok(Stmt::new(StmtKind::Skip, sp));
                 }
-                "give" => {
+                "give" | "return" => {
                     self.advance();
                     let value = if matches!(self.peek().kind, Tok::RBrace | Tok::Eof) {
                         None
@@ -331,6 +361,14 @@ impl Parser {
                 let (name, nsp) = self.take_name("variable")?;
                 let op = self.parse_assign_op()?;
                 let value = self.parse_expr()?;
+                return Ok(Stmt::new(StmtKind::Assign { name, op, value }, nsp));
+            }
+            // Easy increment / decrement statements: x++ and x--.
+            if is_var_name(&lw) && matches!(self.peek_at(1).kind, Tok::PlusPlus | Tok::MinusMinus) {
+                let (name, nsp) = self.take_name("variable")?;
+                let op_tok = self.advance();
+                let op = if op_tok.kind == Tok::PlusPlus { AssignOp::Add } else { AssignOp::Sub };
+                let value = Expr::new(ExprKind::Num(1.0), Sp { line: op_tok.line, col: op_tok.col });
                 return Ok(Stmt::new(StmtKind::Assign { name, op, value }, nsp));
             }
         }
@@ -366,7 +404,7 @@ impl Parser {
 
     fn parse_or(&mut self) -> Result<Expr, PError> {
         let mut left = self.parse_and()?;
-        while self.is_word("or") {
+        while self.is_word("or") || self.peek().kind == Tok::OrOr {
             let t = self.advance();
             let right = self.parse_and()?;
             left = self.binary(BinOp::Or, left, right, Sp { line: t.line, col: t.col });
@@ -376,7 +414,7 @@ impl Parser {
 
     fn parse_and(&mut self) -> Result<Expr, PError> {
         let mut left = self.parse_equality()?;
-        while self.is_word("and") {
+        while self.is_word("and") || self.peek().kind == Tok::AndAnd {
             let t = self.advance();
             let right = self.parse_equality()?;
             left = self.binary(BinOp::And, left, right, Sp { line: t.line, col: t.col });
@@ -635,6 +673,8 @@ fn describe(tok: &Tok) -> String {
             Tok::Ge => ">=",
             Tok::Amp => "&",
             Tok::Pipe => "|",
+            Tok::AndAnd => "&&",
+            Tok::OrOr => "||",
             Tok::Caret => "^",
             Tok::Tilde => "~",
             Tok::Shl => "<<",

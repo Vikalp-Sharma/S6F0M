@@ -1,0 +1,44 @@
+// NPXLM demo converted to S6F0M.
+// Shows the onboard NeoPixel (NEOPWR + NEOPIX) and the onboard PWM RGB LED
+// (LEDR + LEDG + LEDB) using the Npxlm Fog.
+use Npxlm
+
+let round = 0
+
+Setup {
+  yell("NPXLM on S6F0M: NeoPixel + PWM RGB")
+  pxlcolor("cyan")
+  pwmwrite(80, 10, 50)
+}
+
+Pool {
+  // Hue rainbow: speed 5, 2 seconds, on each LED.
+  pxlrgb(5, 2)
+  pwmrgb(5, 2)
+
+  // Named colours, then steady red / green / blue on the PWM RGB LED.
+  when round % 3 == 0 {
+    pxlcolor("red")
+    pwmcolor("blue")
+  } elif round % 3 == 1 {
+    pxlcolor("green")
+    pwmcolor("red")
+  } otherwise {
+    pxlcolor("blue")
+    pwmcolor("green")
+  }
+  rest(700)
+
+  pwmcolor("red")
+  rest(500)
+  pwmcolor("green")
+  rest(500)
+  pwmcolor("blue")
+  rest(500)
+  pwmcolor("white")
+  rest(300)
+  pwmoff()
+  pxloff()
+  round = round + 1
+  rest(300)
+}

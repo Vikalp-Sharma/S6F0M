@@ -20,6 +20,12 @@ pub const BUILTIN_FOGS: &[BuiltinFog] = &[
         source: include_str!("../../../fogs/Beacon.fog"),
         crafts: 1,
     },
+    BuiltinFog {
+        name: "Npxlm",
+        description: "NPXLM converted to S6F0M: named colours and hue rainbows for the onboard NeoPixel and PWM RGB LED.",
+        source: include_str!("../../../fogs/Npxlm.fog"),
+        crafts: 12,
+    },
 ];
 
 pub fn builtin_fog(name: &str) -> Option<&'static BuiltinFog> {

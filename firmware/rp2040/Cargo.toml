@@ -14,6 +14,9 @@ bench = false
 [dependencies]
 s6vm = { path = "../../crates/s6vm" }
 rp2040-boot2 = "0.3.0"
+rp2040-hal = { version = "0.12", features = ["critical-section-impl"] }
+usb-device = "0.3"
+usbd-serial = "0.2"
 
 [profile.release]
 opt-level = "s"

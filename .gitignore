@@ -4,4 +4,8 @@
 *.idsig
 android/local.properties
 android/build/
+# Local-only build and design folders (release files live in GitHub Releases)
+design/
+dist/
+android/
 .DS_Store

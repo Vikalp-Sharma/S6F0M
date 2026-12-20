@@ -36,7 +36,7 @@ desktop: cli
 	cp target/release/s6f0m-workbench dist/s6f0m-workbench
 
 dist: desktop
-	@for n in blink rgb halo halo8 adc; do dist/s6f0m build examples/$$n.s6 -o dist/$$n.uf2 >/dev/null; done
+	@for n in blink rgb halo halo8 adc easy npxlm; do dist/s6f0m build examples/$$n.s6 -o dist/$$n.uf2 >/dev/null; done
 	@ls -lh dist
 
 apk:

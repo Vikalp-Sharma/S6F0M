@@ -140,7 +140,14 @@
     });
   }
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && activeModal) closeModal();
+    if (e.key !== 'Escape') return;
+    if (activeModal) { closeModal(); return; }
+    var drop = $('#miles-dropdown');
+    if (drop && !drop.hasAttribute('hidden')) {
+      drop.setAttribute('hidden', '');
+      var mb = $('#btn-miles-menu');
+      if (mb) mb.setAttribute('aria-expanded', 'false');
+    }
   });
 
   // ------------------------------------------------------------------ Editor
@@ -236,6 +243,30 @@
     renderGutter();
     scheduleAutosave();
   }
+  function doNew() {
+    if (!codeEl) return;
+    setEditor('State {\n  yell("S6F0M on XIAO RP2040")\n}\n\nPool {\n  rest(1000)\n}\n', 'untitled.mfbs');
+    currentPath = null;
+    if (hasHost) hostCall('autosave', { content: codeEl.value, name: currentName }).catch(function () {});
+    appendLog('[miles] new file: untitled.mfbs', 'wb-log-ice');
+  }
+  function toggleComment() {
+    if (!codeEl) return;
+    var val = codeEl.value;
+    var a = val.lastIndexOf('\n', codeEl.selectionStart - 1) + 1;
+    var b = val.indexOf('\n', codeEl.selectionEnd);
+    if (b < 0) b = val.length;
+    var lines = val.slice(a, b).split('\n');
+    var allCommented = lines.every(function (l) { return l.trim() === '' || /^\s*#/.test(l); });
+    var out = lines.map(function (l) {
+      if (l.trim() === '') return l;
+      return allCommented ? l.replace(/^(\s*)# ?/, '$1') : l.replace(/^(\s*)/, '$1# ');
+    }).join('\n');
+    codeEl.setRangeText(out, a, b, 'end');
+    codeEl.focus();
+    renderGutter();
+    scheduleAutosave();
+  }
   function scheduleAutosave() {
     if (!hasHost) return;
     if (autosaveTimer) clearTimeout(autosaveTimer);
@@ -274,11 +305,40 @@
     ['D4', 'GPIO6'], ['D5', 'GPIO7'], ['D6', 'GPIO0'], ['D7', 'GPIO1'],
     ['D8', 'GPIO2'], ['D9', 'GPIO4'], ['D10', 'GPIO3']
   ];
+  var lastPins = [];
+  function pinRoleValue(dir) {
+    var d = String(dir || '').toUpperCase();
+    if (d.indexOf('PWM') >= 0) return 'PWM';
+    if (d.indexOf('ADC') >= 0) return 'ADC';
+    if (d.indexOf('I2C') >= 0) return 'I2C';
+    if (d.indexOf('SPI') >= 0) return 'SPI';
+    if (d.indexOf('UART') >= 0) return 'UART';
+    if (d.indexOf('WS2812') >= 0 || d.indexOf('PIO') >= 0) return 'PIO0';
+    if (d.indexOf('OUT') >= 0) return 'OUT';
+    if (d.indexOf('IN') >= 0) return 'IN';
+    return 'HI-Z';
+  }
+  function syncSelectedPin() {
+    var label = $('#selected-pin-label');
+    if (!label) return;
+    var pinName = String(label.textContent || 'D0').split(/[\s·]/)[0] || 'D0';
+    var p = (lastPins || []).filter(function (x) { return x.name === pinName; })[0];
+    var roleSel = $('#pin-role-select');
+    var toggle = $('#btn-pin-toggle span');
+    if (!p) {
+      if (roleSel) roleSel.value = 'HI-Z';
+      if (toggle) toggle.textContent = 'Unused';
+      return;
+    }
+    if (roleSel) roleSel.value = pinRoleValue(p.dir);
+    if (toggle) toggle.textContent = p.value;
+  }
   function updatePins(pins) {
     var tbody = $('#xmao-tbody');
     if (!tbody || !pins) return;
+    lastPins = pins || [];
     var byName = {};
-    (pins || []).forEach(function (p) { byName[p.name] = p; });
+    lastPins.forEach(function (p) { byName[p.name] = p; });
     var names = PIN_ORDER.map(function (p) { return p[0]; });
     ['LEDR', 'LEDG', 'LEDB', 'NEOPIX'].forEach(function (n) { if (byName[n]) names.push(n); });
     var html = '';
@@ -306,10 +366,11 @@
         : String(p.dir).indexOf('UART') >= 0 ? 'UART' : (String(p.dir).indexOf('OUT') >= 0 ? 'OUT' : 'IN');
       $$('.pin-chip[data-pin="' + pair[0] + '"] .pin-role').forEach(function (el) { el.textContent = role; });
     });
+    syncSelectedPin();
   }
-  function updateStats(stats, neoActive) {
-    var watch = $('#panel-watch');
-    if (watch && stats) {
+  function updateStats(stats) {
+    var statsPanel = $('#panel-watch');
+    if (statsPanel && stats) {
       var rows = [
         ['functions', stats.total_functions + ' / ' + stats.budget],
         ['API + Fog helpers', stats.api_functions + ' + ' + stats.fog_functions_used],
@@ -320,23 +381,221 @@
         ['bytecode code', stats.code_bytes + ' B'],
         ['string data', stats.data_bytes + ' B']
       ];
-      watch.innerHTML = rows.map(function (r) {
+      statsPanel.innerHTML = rows.map(function (r) {
         return '<div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant"><span class="text-dark-on-surface">' + esc(r[0]) + '</span><span class="text-dark-tertiary">' + esc(r[1]) + '</span></div>';
       }).join('');
     }
-    var pio = $('#panel-pio');
-    if (pio) {
-      if (neoActive) {
-        pio.innerHTML = '<div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant"><span class="text-dark-on-surface">PIO0 SM0 program</span><span class="text-dark-tertiary">WS2812 · 4 instr</span></div>'
-          + '<div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant"><span class="text-dark-on-surface">CLKDIV</span><span class="text-dark-tertiary">15.625 (8 MHz)</span></div>'
-          + '<div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant"><span class="text-dark-on-surface">TX FIFO / shift</span><span class="text-dark-on-surface-variant">24-bit GRB · joined</span></div>'
-          + '<div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant"><span class="text-dark-on-surface">Out pin</span><span class="text-dark-tertiary">NEOPIX · GPIO12</span></div>';
-      } else {
-        pio.innerHTML = '<div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant"><span class="text-dark-on-surface">PIO0 SM0</span><span class="text-dark-on-surface-variant">idle</span></div>'
-          + '<div class="flex items-center justify-between py-gutter-xs border-b border-dark-outline-variant"><span class="text-dark-on-surface">TX FIFO / RX FIFO</span><span class="text-dark-on-surface-variant">0/4 · 0/4</span></div>'
-          + '<div class="w-full text-dark-on-surface-variant" data-design-text-token="mono-sm">Add neoset/neopaint/neoshow to drive a WS2812 strip on PIO0.</div>';
-      }
+  }
+
+  // ------------------------------------------------------------------ Lights panel
+  var lightState = { target: 'rgb', index: 0, hue: 0, bright: 100, lights: null, timer: null, overrideActive: false };
+
+  function hsvToRgb(h, s, v) {
+    h = ((h % 360) + 360) % 360;
+    s = Math.max(0, Math.min(1, s));
+    v = Math.max(0, Math.min(1, v));
+    var c = v * s;
+    var x = c * (1 - Math.abs((h / 60) % 2 - 1));
+    var m = v - c;
+    var r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+  function rgbToHsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b);
+    var d = max - min;
+    var h = 0;
+    if (d > 0) {
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60;
+      if (h < 0) h += 360;
     }
+    return { h: Math.round(h) % 360, s: max === 0 ? 0 : d / max, v: max };
+  }
+  function lightHex(rgb) {
+    return '#' + rgb.map(function (c) {
+      return ('0' + Math.max(0, Math.min(255, Math.round(c))).toString(16)).slice(-2);
+    }).join('').toUpperCase();
+  }
+  function lightTargetExists(target) {
+    if (target === 'rgb' || target === 'neo') return true;
+    if (target !== 'pixel') return false;
+    var strip = lightState.lights && lightState.lights.strip;
+    return !!(strip && strip.active && strip.pixels && strip.pixels[lightState.index]);
+  }
+  function lightCurrentRGB() {
+    var L = lightState.lights || {};
+    if (lightState.target === 'pixel' && lightTargetExists('pixel')) {
+      var px = L.strip.pixels[lightState.index];
+      return [px.r, px.g, px.b];
+    }
+    if (lightState.target === 'neo') {
+      var neo = L.neo || { r: 0, g: 0, b: 0 };
+      return [neo.r, neo.g, neo.b];
+    }
+    var rgb = L.rgb || { r: 0, g: 0, b: 0 };
+    return [Math.round(rgb.r * 2.55), Math.round(rgb.g * 2.55), Math.round(rgb.b * 2.55)];
+  }
+  function lightTargetName() {
+    if (lightState.target === 'pixel' && lightTargetExists('pixel')) return 'Strip LED ' + (lightState.index + 1);
+    if (lightState.target === 'neo') return 'Onboard NeoPixel';
+    return 'Onboard RGB';
+  }
+  function selectLightTarget(v) {
+    if (v === 'neo') { lightState.target = 'neo'; lightState.index = 0; }
+    else if (v === 'rgb') { lightState.target = 'rgb'; lightState.index = 0; }
+    else if (v && v.indexOf('pixel:') === 0) { lightState.target = 'pixel'; lightState.index = parseInt(v.split(':')[1], 10) || 0; }
+    lightState.overrideActive = false;
+    syncLightSlidersFromState();
+    renderLights();
+  }
+  function renderLightPreview() {
+    var chip = $('#light-preview-chip');
+    var label = $('#light-preview-label');
+    var rgb = (lightState.overrideActive || !lightState.lights) ? hsvToRgb(lightState.hue, 1, lightState.bright / 100) : lightCurrentRGB();
+    if (chip) {
+      chip.style.background = 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
+      chip.style.boxShadow = '0 0 12px rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',0.65)';
+    }
+    if (label) label.textContent = lightTargetName() + ' · ' + lightHex(rgb) + ' · ' + Math.round(lightState.hue) + '°';
+  }
+  function syncLightSlidersFromState() {
+    if (!lightState.lights) return;
+    var rgb = lightCurrentRGB();
+    var hsv = rgbToHsv(rgb[0], rgb[1], rgb[2]);
+    lightState.hue = hsv.h;
+    lightState.bright = Math.round(hsv.v * 100);
+    renderLightPreview();
+  }
+  function ensureLightsUI() {
+    var panel = $('#panel-pio');
+    if (!panel || $('#light-target')) return;
+    panel.innerHTML = '<div class="wb-lights">'
+      + '<div class="flex items-center gap-gutter-sm">'
+      + '<span class="text-dark-on-surface-variant">LED</span>'
+      + '<select id="light-target" aria-label="Select LED" class="wb-light-select"></select>'
+      + '<span id="light-swatches" class="wb-light-swatches"></span>'
+      + '</div>'
+      + '<div class="flex items-center gap-gutter-sm">'
+      + '<span class="w-10 text-dark-on-surface-variant">Hue</span>'
+      + '<input id="light-hue" class="wb-range wb-hue" type="range" min="0" max="359" step="1" value="0" aria-label="LED hue">'
+      + '<span id="light-hue-val" class="w-10 text-right text-dark-tertiary">0°</span>'
+      + '</div>'
+      + '<div class="flex items-center gap-gutter-sm">'
+      + '<span class="w-10 text-dark-on-surface-variant">Light</span>'
+      + '<input id="light-bright" class="wb-range" type="range" min="0" max="100" step="1" value="100" aria-label="LED brightness">'
+      + '<span id="light-bright-val" class="w-10 text-right text-dark-tertiary">100%</span>'
+      + '</div>'
+      + '<div class="flex items-center gap-gutter-sm py-gutter-xs border-t border-b border-dark-outline-variant">'
+      + '<span id="light-preview-chip" class="wb-light-chip" aria-hidden="true"></span>'
+      + '<span id="light-preview-label" class="text-dark-on-surface">Onboard RGB</span>'
+      + '</div>'
+      + '<div id="light-info" class="text-dark-on-surface-variant"></div>'
+      + '</div>';
+    var sel = $('#light-target');
+    sel.addEventListener('change', function () { selectLightTarget(sel.value); });
+    $('#light-hue').addEventListener('input', function () {
+      lightState.hue = parseInt(this.value, 10) || 0;
+      lightState.overrideActive = true;
+      renderLights();
+      queueLightApply();
+    });
+    $('#light-bright').addEventListener('input', function () {
+      lightState.bright = parseInt(this.value, 10) || 0;
+      lightState.overrideActive = true;
+      renderLights();
+      queueLightApply();
+    });
+    $('#light-swatches').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-light-target]');
+      if (!b) return;
+      selectLightTarget(b.getAttribute('data-light-target'));
+    });
+  }
+  function renderLights() {
+    ensureLightsUI();
+    var sel = $('#light-target');
+    if (!sel) return;
+    if (!lightTargetExists(lightState.target)) { lightState.target = 'rgb'; lightState.index = 0; }
+    var L = lightState.lights || {};
+    var strip = L.strip && L.strip.active ? L.strip : null;
+    var opts = ['<option value="rgb">Onboard RGB</option>', '<option value="neo">Onboard NeoPixel</option>'];
+    if (strip) {
+      for (var i = 0; i < strip.count; i++) opts.push('<option value="pixel:' + i + '">Strip LED ' + (i + 1) + '</option>');
+    }
+    sel.innerHTML = opts.join('');
+    sel.value = lightState.target === 'pixel' ? 'pixel:' + lightState.index : lightState.target;
+    var sw = '';
+    var rgb = L.rgb || { r: 0, g: 0, b: 0 };
+    sw += '<button type="button" data-light-target="rgb" title="Onboard RGB" class="wb-light-swatch' + (lightState.target === 'rgb' ? ' active' : '') + '" style="background:rgb(' + Math.round(rgb.r * 2.55) + ',' + Math.round(rgb.g * 2.55) + ',' + Math.round(rgb.b * 2.55) + ')"></button>';
+    var neo = L.neo || { r: 0, g: 0, b: 0 };
+    sw += '<button type="button" data-light-target="neo" title="Onboard NeoPixel" class="wb-light-swatch' + (lightState.target === 'neo' ? ' active' : '') + '" style="background:rgb(' + neo.r + ',' + neo.g + ',' + neo.b + ')"></button>';
+    if (strip) {
+      strip.pixels.forEach(function (px, idx) {
+        sw += '<button type="button" data-light-target="pixel:' + idx + '" title="Strip LED ' + (idx + 1) + '" class="wb-light-swatch' + (lightState.target === 'pixel' && lightState.index === idx ? ' active' : '') + '" style="background:rgb(' + px.r + ',' + px.g + ',' + px.b + ')"></button>';
+      });
+    }
+    var swEl = $('#light-swatches');
+    if (swEl) swEl.innerHTML = sw;
+    var hueEl = $('#light-hue'), brEl = $('#light-bright');
+    if (hueEl) hueEl.value = lightState.hue;
+    if (brEl) brEl.value = lightState.bright;
+    var hv = $('#light-hue-val'), bv = $('#light-bright-val');
+    if (hv) hv.textContent = Math.round(lightState.hue) + '°';
+    if (bv) bv.textContent = Math.round(lightState.bright) + '%';
+    var info = $('#light-info');
+    if (info) {
+      info.innerHTML = 'Two LEDs are onboard: RGB (LEDR / LEDG / LEDB PWM) and NeoPixel (NEOPIX). Select one, then drag Hue or Light — the colour changes live.'
+        + (strip ? ' A strip of ' + strip.count + ' WS2812 LED' + (strip.count === 1 ? '' : 's') + ' on ' + esc(strip.pin) + ' is active (brightness ' + strip.bright + '%).' : '');
+    }
+    renderLightPreview();
+  }
+  function queueLightApply() {
+    if (!hasHost) return;
+    if (lightState.timer) return;
+    var run = function () { lightState.timer = 0; applyLightOverride(); };
+    lightState.timer = setTimeout(run, 16);
+  }
+  var lightSeq = 0;
+  async function applyLightOverride() {
+    if (!hasHost || !codeEl) return;
+    var mine = ++lightSeq;
+    var target = lightState.target === 'pixel' ? 'pixel' : (lightState.target === 'neo' ? 'neo' : 'rgb');
+    var payload = {
+      content: codeEl.value,
+      name: currentName,
+      cycles: 1,
+      light: {
+        target: target,
+        index: lightState.index,
+        hue: lightState.hue,
+        sat: 100,
+        bright: lightState.bright
+      }
+    };
+    try {
+      var r = await hostCall('run', payload);
+      if (mine < lightSeq) return;
+      if (!r || r.errors || r.error) return;
+      if (r.lights) lightState.lights = r.lights;
+      if (r.pins) updatePins(r.pins);
+      renderLights();
+    } catch (e) { /* keep the local preview if the host is busy */ }
+  }
+  function updateLights(lights) {
+    lightState.lights = lights || { rgb: { r: 0, g: 0, b: 0 }, neo: { r: 0, g: 0, b: 0 }, strip: null };
+    lightState.overrideActive = false;
+    if (!lightTargetExists(lightState.target)) { lightState.target = 'rgb'; lightState.index = 0; }
+    syncLightSlidersFromState();
+    renderLights();
   }
 
   function setRunBusy(busy) {
@@ -394,9 +653,40 @@
       }
       if (r.error) { appendLog('[build] ' + r.error, 'wb-log-err'); return; }
       appendLog('[build] UF2 written: ' + r.path + ' (' + r.bytes + ' bytes, ' + r.blocks + ' blocks, family 0xE48BFF56)', 'wb-log-ice');
-      appendLog('[build] Hold BOOT, plug USB, then copy the .uf2 to the RPI-RP2 drive.', 'wb-log-dim');
-      appendLog('[build] Console is UART0 on D6/TX and D7/RX at 115200 8N1; USB CDC is not in v0.1.0.', 'wb-log-dim');
+      appendLog('[build] Click Flash & Run to upload over USB (auto BOOTSEL by 1200-baud touch), or use Miles > Flash to XIAO.', 'wb-log-dim');
+      appendLog('[build] Console: USB CDC 2e8a:000a 115200 + UART0 on D6/TX and D7/RX 115200 8N1.', 'wb-log-dim');
     } catch (e) { appendLog('[build] ' + e.message, 'wb-log-err'); }
+    finally { setRunBusy(false); }
+  }
+
+  async function flashToBoard() {
+    if (!hasHost || !codeEl) return;
+    setRunBusy(true);
+    appendLog('[flash] build UF2 → 1200-baud touch → wait for RPI-RP2 → copy…', 'wb-log-ice');
+    try {
+      var r = await hostCall('flash', { content: codeEl.value, name: currentName });
+      if (!r) return;
+      if (r.errors) {
+        errLine = (r.errors[0] && r.errors[0].line) || 0;
+        renderGutter();
+        r.errors.forEach(function (d) {
+          appendLog('[compile] ' + (d.file ? d.file + ':' : '') + 'line ' + d.line + ': col ' + d.col + ': ' + d.msg, 'wb-log-err');
+        });
+        return;
+      }
+      if (r.error) {
+        appendLog('[flash] ' + r.error, 'wb-log-err');
+        if (r.built) appendLog('[flash] UF2 saved at ' + r.built, 'wb-log-dim');
+        return;
+      }
+      if (r.ok && r.flashed) {
+        if (r.touched) appendLog('[flash] 1200-baud touch on ' + r.touched + ' → BOOTSEL active', 'wb-log-dim');
+        else appendLog('[flash] RPI-RP2 was already active', 'wb-log-dim');
+        appendLog('[flash] copied ' + r.bytes + ' bytes to ' + r.dest + ' · board reboots into S6F0M', 'wb-log-ice');
+        appendLog('[flash] every S6F0M program has a hidden USB link: 1200-baud touch = BOOTSEL and startup RAM/serial data.', 'wb-log-dim');
+        setTimeout(function () { refreshBoards(false); }, 2500);
+      }
+    } catch (e) { appendLog('[flash] ' + e.message, 'wb-log-err'); }
     finally { setRunBusy(false); }
   }
 
@@ -431,7 +721,8 @@
       appendLog('[run] simulated ' + r.cycles + ' Pool pass(es) · ' + r.stats.total_functions + '/200 functions · ' + r.module_bytes + ' B module · ' + r.memory.ram_used_kb.toFixed(1) + ' KB RAM', 'wb-log-ice');
       updateMemory(r.memory);
       updatePins(r.pins);
-      updateStats(r.stats, r.neo_active);
+      updateStats(r.stats);
+      updateLights(r.lights);
       // Keep the BP line indicator close to the first breakpoint.
       if (bps.size) {
         var firstBp = Math.min.apply(null, Array.from(bps));
@@ -507,7 +798,7 @@
   function showSerialModal() {
     var xiao = boards.xiao || [];
     var serialPorts = xiao.filter(function (d) { return d.kind === 'cdc' && d.path; });
-    var body = '<p>115200 8N1 on UART0 (D6/TX, D7/RX). USB serial CDC works when the board runs Arduino, MicroPython or CircuitPython firmware. S6F0M v' + esc(BOOT.version) + ' firmware uses UART pins, so use a USB-UART adapter on D6/D7 for that build.</p>';
+    var body = '<p>115200 8N1 on USB CDC (2e8a:000a, /dev/ttyACM0) and UART0 (D6/TX, D7/RX). S6F0M v' + esc(BOOT.version) + ' firmware sends its console and startup RAM/telemetry over USB serial. A 1200-baud touch reboots into BOOTSEL automatically.</p>';
     if (serialOn) body += '<div class="wb-warn" style="margin-bottom:10px;">Connected · UART log is receiving live serial lines. Type in the Runner REPL to send text.</div>';
     if (!serialPorts.length) {
       body += '<div class="wb-warn">No serial port found. Plug in a XIAO RP2040 and refresh the board scan.</div>';
@@ -662,6 +953,29 @@
   }
 
   // ------------------------------------------------------------------ Functions, Docs
+  var ALIAS_ITEMS = [
+    ['start', 'Setup { ... } / Start { ... }', 'Runs once at startup. Same as State.', 'Setup {\n  \n}'],
+    ['forever', 'Forever { ... }', 'Loops after Setup. Same as Pool.', 'Forever {\n  \n}'],
+    ['let', 'let x = 0 / var x = 0', 'Declare a variable. Same as hold.', 'let '],
+    ['fn', 'fn name(a, b) { ... }', 'Define a helper. Also func and def. Same as craft.', 'fn '],
+    ['if', 'if cond { ... } else { ... }', 'Conditional with elif, else and otherwise.', 'if '],
+    ['while', 'while cond { ... }', 'Loop while true. until cond loops while false.', 'while '],
+    ['loop', 'loop { ... }', 'Repeat forever until break.', 'loop {\n  \n}'],
+    ['repeat', 'repeat n as i { ... }', 'Repeat n times. Same as ring.', 'repeat '],
+    ['break', 'break / continue', 'Leave or skip a loop. Same as halt / skip.', 'break'],
+    ['return', 'return value', 'Leave a helper with a value. Same as give.', 'return '],
+    ['onoff', 'on(pin) / off(pin)', 'Turn a pin on or off. Sets the pin to output automatically.', 'on('],
+    ['write', 'write(pin, value) / read(pin)', 'Digital write and read. Same as lume and grab.', 'write('],
+    ['mode', 'mode(pin, output)', 'Pin mode: input, output, pullup, pulldown. Also look, drive, rise, fall.', 'mode('],
+    ['print', 'print(...) / say(...)', 'Print to the console. Same as yell.', 'print('],
+    ['sleep', 'wait(ms) / sleep(ms) / delay(ms)', 'Sleep in milliseconds. Same as rest.', 'sleep('],
+    ['math', 'sin(x) / cos(x) / sqrt(x)', 'Math helpers. Same as sine, cosine and root.', 'sin('],
+    ['random', 'random(n) / seed(n)', 'Random 0..n-1 and seed. Same as roll and sow.', 'random('],
+    ['values', 'true false yes no on off high low', 'Truth words. true/on/yes/high = 1. false/off/no/low = 0.', 'high'],
+    ['ops', '&& || ! x++ x--', 'C-style and, or, not, increment and decrement.', '&&'],
+    ['pins', 'LED / NEOPIXEL', 'Short pin names: LED means LEDR, NEOPIXEL means NEOPIX.', 'LED'],
+    ['comment', '// comment', 'Line comment. Same as #.', '// ']
+  ];
   var FN_GROUPS = [
     { name: 'GPIO', items: [
       ['knot', 'knot(pin, mode)', 'Set pin mode: look, drive, rise (pull-up) or fall (pull-down).', 'knot('],
@@ -700,7 +1014,7 @@
       ['ping', 'ping(addr)', 'Return 1 when an I2C device acknowledges its address.', 'ping('],
       ['sniff', 'sniff()', 'Scan I2C addresses 0x08..0x77; returns a list of replies.', 'sniff()']
     ]},
-    { name: 'SPI & PIO0', items: [
+    { name: 'SPI & NeoPixel', items: [
       ['spinew', 'spinew(sck, miso, mosi, hz)', 'Start SPI0 on D8=SCK, D9=MISO, D10=MOSI.', 'spinew('],
       ['spixfer', 'spixfer(byte)', 'Transfer one SPI byte and return the received byte.', 'spixfer(']
     ]},
@@ -728,14 +1042,28 @@
   ];
   var FOG_ITEMS = [
     ['use Halo', 'halo(pin, count, phase)', 'Built-in Fog helper. Paints a rotating rainbow on a WS2812 strip.', 'use Halo'],
-    ['use Beacon', 'beacon(pin, times, on_ms, off_ms)', 'Built-in Fog helper. Blinks a pin a number of times.', 'use Beacon']
+    ['use Beacon', 'beacon(pin, times, on_ms, off_ms)', 'Built-in Fog helper. Blinks a pin a number of times.', 'use Beacon'],
+    ['use Npxlm', 'pxlcolor(name)', 'NPXLM Fog (NeoPixel). Named colour: red, green, blue, white, yellow, purple, cyan, orange.', 'use Npxlm\npxlcolor("red")'],
+    ['use Npxlm', 'pxlwrite(r, g, b)', 'NPXLM Fog (NeoPixel). Onboard NeoPixel brightness 0..100 for red, green and blue.', 'pxlwrite(100, 0, 0)'],
+    ['use Npxlm', 'pxlraw(r, g, b)', 'NPXLM Fog (NeoPixel). Raw 0..255 frame to the onboard NeoPixel.', 'pxlraw(255, 128, 0)'],
+    ['use Npxlm', 'pxlshow(pin, r, g, b)', 'NPXLM Fog (NeoPixel). Raw 0..255 frame to a strip set up with neoset or pxlpin.', 'pxlshow(NEOPIX, 0, 255, 0)'],
+    ['use Npxlm', 'pxloff()', 'NPXLM Fog (NeoPixel). Turn the onboard NeoPixel off.', 'pxloff()'],
+    ['use Npxlm', 'pxlpin(power, data)', 'NPXLM Fog (NeoPixel). Power pin HIGH, wait 1 ms, set up one pixel, clear it.', 'pxlpin(NEOPWR, NEOPIX)'],
+    ['use Npxlm', 'pxlrgb(speed, seconds)', 'NPXLM Fog (NeoPixel). Hue rainbow for seconds; speed 1 (slow) to 10 (fast).', 'pxlrgb(5, 2)'],
+    ['use Npxlm', 'pwmcolor(name)', 'NPXLM Fog (PWM RGB). Named colour on the onboard common-anode RGB LED.', 'pwmcolor("blue")'],
+    ['use Npxlm', 'pwmwrite(r, g, b)', 'NPXLM Fog (PWM RGB). Onboard RGB LED brightness 0..100 for red, green and blue.', 'pwmwrite(80, 10, 50)'],
+    ['use Npxlm', 'pwmoff()', 'NPXLM Fog (PWM RGB). Turn the onboard PWM RGB LED off.', 'pwmoff()'],
+    ['use Npxlm', 'pwmrgb(speed, seconds)', 'NPXLM Fog (PWM RGB). Hue rainbow for seconds; speed 1 (slow) to 10 (fast).', 'pwmrgb(5, 2)'],
+    ['use Npxlm', 'pwmcustom(rpin, gpin, bpin, r, g, b)', 'NPXLM Fog (PWM RGB). External common-anode PWM pins; brightness 0..100.', 'pwmcustom(D0, D1, D2, 100, 0, 0)']
   ];
   function showFunctionGroup(groupName) {
     var body = $('#wb-fn-body');
     if (!body) return;
     $$('.wb-chip[data-fn-group]').forEach(function (c) { c.classList.toggle('active', c.getAttribute('data-fn-group') === groupName); });
     var items = [];
-    if (groupName === 'Fogs') {
+    if (groupName === 'Easy words') {
+      items = ALIAS_ITEMS;
+    } else if (groupName === 'Fogs') {
       FOG_ITEMS.forEach(function (f) { items.push(f); });
       (BOOT.fogs || []).forEach(function (name) { items.push(['use ' + name, 'Fog ' + name, 'Project Fog from fogs/' + name + '.fog. Call its lowercase crafts, e.g. ' + name.toLowerCase() + '.', 'use ' + name]); });
     } else {
@@ -743,7 +1071,8 @@
       items = g ? g.items : [];
     }
     var count = FN_GROUPS.reduce(function (n, g) { return n + g.items.length; }, 0);
-    body.innerHTML = '<div class="wb-muted" style="margin-bottom:8px;">Showing ' + (groupName === 'Fogs' ? items.length + ' Fog helpers' : items.length + ' of ' + count + ' built-ins') + '. Click a row to insert it into the editor.</div>'
+    var summary = groupName === 'Fogs' ? items.length + ' Fog helpers' : groupName === 'Easy words' ? items.length + ' easy words and aliases' : items.length + ' of ' + count + ' built-ins';
+    body.innerHTML = '<div class="wb-muted" style="margin-bottom:8px;">Showing ' + summary + '. Click a row to insert it into the editor.</div>'
       + '<div class="wb-list">' + items.map(function (fn) {
         return '<button type="button" class="wb-fn-row" data-insert="' + esc(fn[3]) + '" style="text-align:left;cursor:pointer;">'
           + '<span class="sig">' + esc(fn[1]) + '</span><span class="doc">' + esc(fn[2]) + '</span></button>';
@@ -753,13 +1082,13 @@
     });
   }
   function showFunctionsModal() {
-    var groups = FN_GROUPS.map(function (g) { return g.name; }).concat(['Fogs']);
+    var groups = FN_GROUPS.map(function (g) { return g.name; }).concat(['Easy words', 'Fogs']);
     var body = document.createElement('div');
     body.innerHTML = '<div class="wb-chips">' + groups.map(function (name) {
       return '<button type="button" class="wb-chip" data-fn-group="' + esc(name) + '">' + esc(name) + '</button>';
     }).join('') + '</div><div id="wb-fn-body"></div>';
     openModal({
-      title: 'Functions', subtitle: '50/200 used by a normal program · built-ins + Fogs', body: body, wide: true,
+      title: 'Functions', subtitle: '62/200 used by a normal program · 46 built-ins + 14 Fog helpers + State/Pool', body: body, wide: true,
       actions: [{ label: 'Close', primary: true }]
     });
     $$('.wb-chip[data-fn-group]', body).forEach(function (chip) {
@@ -771,9 +1100,10 @@
     var body = '<p>S6F0M is a small language for the Seeed Studio XIAO RP2040. It compiles to its own bytecode (S6F1) and a direct-register RP2040 runtime; it does not generate C++, Arduino or Python.</p>'
       + '<div class="wb-grid2" style="margin-bottom:12px;">'
       + '<div class="wb-card"><span class="wb-card-title">Program shape</span><span class="wb-card-desc"><code>State { }</code> runs once at startup. <code>Pool { }</code> loops after State. Numbers are f32; true/false are 1/0. Use <code>craft name(a, b) { give value }</code> for one-word helpers.</span></div>'
-      + '<div class="wb-card"><span class="wb-card-title">Fogs</span><span class="wb-card-desc"><code>Fog Name { craft fn(...) { ... } }</code> defines a library. Use <code>use Name</code>. Built-in Fogs: Halo, Beacon. External Fogs live in <code>fogs/Name.fog</code>.</span></div>'
+      + '<div class="wb-card"><span class="wb-card-title">Fogs</span><span class="wb-card-desc"><code>Fog Name { craft fn(...) { ... } }</code> defines a library. Use <code>use Name</code>. Built-in Fogs: Halo, Beacon, Npxlm (NPXLM NeoPixel + PWM RGB library). External Fogs live in <code>fogs/Name.fog</code>.</span></div>'
       + '<div class="wb-card"><span class="wb-card-title">Control</span><span class="wb-card-desc"><code>hold x = 0</code> declares a variable. <code>when cond { }</code> is if. <code>while cond { }</code> loops. <code>ring n as i { }</code> counts from 0. <code>give value</code> returns. <code>use Name</code> loads a Fog.</span></div>'
       + '<div class="wb-card"><span class="wb-card-title">Pins</span><span class="wb-card-desc"><code>D0..D10</code>, <code>LEDR</code>, <code>LEDG</code>, <code>LEDB</code>, <code>NEOPIX</code>, <code>NEOPWR</code>. Modes: <code>look</code>, <code>drive</code>, <code>rise</code>, <code>fall</code>. LED pins are active-LOW and use logical levels.</span></div>'
+      + '<div class="wb-card"><span class="wb-card-title">Easy syntax</span><span class="wb-card-desc"><code>Setup</code>/<code>Forever</code>, <code>let</code>, <code>fn</code>, <code>if</code>/<code>elif</code>/<code>otherwise</code>, <code>while</code>/<code>until</code>/<code>loop</code>/<code>repeat</code>, <code>break</code>/<code>continue</code>/<code>return</code>, <code>on(pin)</code>/<code>off(pin)</code>, <code>print</code>, <code>sleep</code>, <code>&&</code>, <code>||</code>, <code>x++</code>. Open Functions → Easy words for all aliases.</span></div>'
       + '</div>'
       + '<div class="wb-kv"><span class="k">D0 / A0</span><span class="v">GPIO26 · ADC0 · PWM5A</span></div>'
       + '<div class="wb-kv"><span class="k">D1 / A1</span><span class="v">GPIO27 · ADC1 · PWM5B</span></div>'
@@ -785,7 +1115,7 @@
       + '<div class="wb-kv"><span class="k">D8 / D9 / D10</span><span class="v">GPIO2 SCK · GPIO4 MISO · GPIO3 MOSI</span></div>'
       + '<div class="wb-kv"><span class="k">Onboard</span><span class="v">NEOPIX GPIO12 + NEOPWR GPIO11 · LEDR 17 · LEDG 16 · LEDB 25 (active-LOW)</span></div>'
       + '<div class="wb-kv"><span class="k">Limits</span><span class="v">200 functions · 48 globals · 12 lists x 32 · 1024 B strings · 264 KB RAM · 2 MB flash</span></div>'
-      + '<p style="margin-top:12px;">S6F0M v' + esc(BOOT.version) + ' firmware: USB CDC is not included; console is UART0 on D6/D7. Build a UF2 with Miles → Build UF2, hold BOOT, plug USB and copy it to RPI-RP2.</p>';
+      + '<p style="margin-top:12px;">S6F0M v' + esc(BOOT.version) + ' firmware includes USB CDC 2e8a:000a at 115200 and UART0 on D6/D7. Every program also reacts to a 1200-baud touch by rebooting into BOOTSEL and sends startup RAM/serial data. Click Flash & Run to upload over USB.</p>';
     openModal({ title: 'Docs', subtitle: 's6f0m language + xiao rp2040', body: body, wide: true, actions: [{ label: 'Close', primary: true }] });
   }
 
@@ -831,35 +1161,42 @@
     if (run) {
       var newRun = run.cloneNode(true);
       run.parentNode.replaceChild(newRun, run);
-      newRun.addEventListener('click', function () {
-        appendLog('[run] compile + simulate on host (no board is flashed by this button)', 'wb-log-dim');
-        runSim();
+      newRun.addEventListener('click', async function () {
+        await runSim();
+        if (!hasHost) return;
+        if (boards.xiao && boards.xiao.length) {
+          await flashToBoard();
+        } else {
+          await refreshBoards(false);
+          if (boards.xiao && boards.xiao.length) await flashToBoard();
+          else appendLog('[run] simulation only — no XIAO detected. Hold BOOT while plugging USB, or use Miles > Boards & USB.', 'wb-log-dim');
+        }
       });
     }
+    if (run) { newRun.title = 'Flash to XIAO and run simulation (Ctrl+Enter / F5 runs simulation only)'; newRun.setAttribute('aria-keyshortcuts', 'Control+Enter F5'); }
     var halt = $('#btn-halt');
     if (halt) {
       var newHalt = halt.cloneNode(true);
       halt.parentNode.replaceChild(newHalt, halt);
-      newHalt.addEventListener('click', function () {
-        appendLog('[halt] simulation stops after the current run; Core0 state kept', 'wb-log-amber');
-      });
+      newHalt.addEventListener('click', doHalt);
+      newHalt.title = 'Halt (Shift+F5)';
+      newHalt.setAttribute('aria-keyshortcuts', 'Shift+F5');
     }
     var step = $('#btn-step-over');
     if (step) {
       var newStep = step.cloneNode(true);
       step.parentNode.replaceChild(newStep, step);
-      newStep.addEventListener('click', function () {
-        appendLog('[step] step-over maps to one VM instruction in the simulator', 'wb-log-dim');
-      });
+      newStep.addEventListener('click', doStep);
+      newStep.title = 'Step (F10)';
+      newStep.setAttribute('aria-keyshortcuts', 'F10');
     }
     var reset = $('#btn-reset');
     if (reset) {
       var newReset = reset.cloneNode(true);
       reset.parentNode.replaceChild(newReset, reset);
-      newReset.addEventListener('click', function () {
-        appendLog('[reset] simulator state cleared; breakpoints kept', 'wb-log-dim');
-        runSim();
-      });
+      newReset.addEventListener('click', doReset);
+      newReset.title = 'Reset simulation and run (Ctrl+R)';
+      newReset.setAttribute('aria-keyshortcuts', 'Control+R');
     }
     var clear = $('#btn-clear-uart');
     if (clear) {
@@ -876,10 +1213,34 @@
     ['Serial Monitor', 'cable', 'Serial Monitor'],
     ['Wipe / BOOTSEL', 'delete_sweep', 'Wipe / BOOTSEL'],
     ['sep', '', ''],
+    ['Flash to XIAO', 'bolt', 'Flash to XIAO'],
     ['Build UF2', 'memory', 'Build UF2'],
     ['Functions', 'function', 'Functions'],
+    ['Shortcuts', 'keyboard', 'Shortcuts'],
     ['Docs', 'menu_book', 'Docs']
   ];
+  function showShortcutsModal() {
+    var keys = [
+      ['Ctrl + Enter', 'Run simulation'],
+      ['F5', 'Run simulation'],
+      ['Shift + F5', 'Halt'],
+      ['F10', 'Step'],
+      ['Ctrl + R', 'Reset simulation and run'],
+      ['Ctrl + S', 'Save .mfbs'],
+      ['Ctrl + Shift + S', 'Save As'],
+      ['Ctrl + O', 'Open .mfbs'],
+      ['Ctrl + N', 'New file'],
+      ['Ctrl + B', 'Build UF2'],
+      ['Ctrl + /', 'Toggle # comment'],
+      ['F1', 'This shortcut list'],
+      ['Esc', 'Close pop-up or menu']
+    ];
+    var body = '<div class="wb-list">' + keys.map(function (k) {
+      return '<div class="wb-kv"><span class="k">' + esc(k[1]) + '</span><span class="v"><kbd class="wb-kbd">' + esc(k[0]) + '</kbd></span></div>';
+    }).join('') + '</div><p style="margin-top:12px;">Editors and text boxes keep typing. Shortcuts also work inside the code editor.</p>';
+    openModal({ title: 'Keyboard Shortcuts', subtitle: 'desktop workbench', body: body, actions: [{ label: 'Close', primary: true }] });
+  }
+
   function setupMiles() {
     var drop = $('#miles-dropdown');
     if (!drop) return;
@@ -916,21 +1277,88 @@
         case 'Boards & USB': refreshBoards(true); break;
         case 'Serial Monitor': showSerialModal(); break;
         case 'Wipe / BOOTSEL': showWipeModal(); break;
+        case 'Flash to XIAO': flashToBoard(); break;
         case 'Build UF2': doBuild(); break;
         case 'Functions': showFunctionsModal(); break;
+        case 'Shortcuts': showShortcutsModal(); break;
         case 'Docs': showDocsModal(); break;
+      }
+    });
+    // Show shortcut hints on menu rows that have one.
+    var hints = { Open: 'Ctrl+O', Save: 'Ctrl+S', 'Save As': 'Ctrl+Shift+S', 'Build UF2': 'Ctrl+B', Shortcuts: 'F1' };
+    $$('.miles-item', drop).forEach(function (item) {
+      var act = item.getAttribute('data-miles-action');
+      if (hints[act] && !item.querySelector('.wb-menu-sub')) {
+        var span = document.createElement('span');
+        span.className = 'wb-menu-sub'; span.textContent = hints[act]; item.appendChild(span);
       }
     });
   }
 
+  function wireExtraUI() {
+    // Toolbar shortcut button next to Miles.
+    var milesBtn = $('#btn-miles-menu');
+    if (milesBtn && !$('#btn-shortcuts')) {
+      var kb = document.createElement('button');
+      kb.type = 'button'; kb.id = 'btn-shortcuts'; kb.title = 'Keyboard shortcuts (F1)';
+      kb.setAttribute('aria-label', 'Keyboard shortcuts');
+      kb.className = milesBtn.className + ' px-gutter-sm';
+      kb.innerHTML = '<span class="material-symbols-outlined text-title-md" aria-hidden="true">keyboard</span>';
+      kb.addEventListener('click', function () { showShortcutsModal(); });
+      milesBtn.parentNode.insertBefore(kb, milesBtn);
+    }
+    // Keep the pin configurator in sync with live simulation values.
+    $$('.pin-chip[data-pin], .xiao-pad[data-pin]').forEach(function (el) {
+      el.addEventListener('click', function () { setTimeout(syncSelectedPin, 0); });
+    });
+  }
+
   // ------------------------------------------------------------------ Keyboard shortcuts
+  function doHalt() {
+    appendLog('[halt] simulation stops after the current run; Core0 state kept', 'wb-log-amber');
+  }
+  function doStep() {
+    appendLog('[step] step-over maps to one VM instruction in the simulator', 'wb-log-dim');
+  }
+  function doReset() {
+    appendLog('[reset] simulator state cleared; breakpoints kept', 'wb-log-dim');
+    runSim();
+  }
+  function handleShortcut(action) {
+    switch (action) {
+      case 'run': runSim(); break;
+      case 'halt': doHalt(); break;
+      case 'step': doStep(); break;
+      case 'reset': doReset(); break;
+      case 'save': doSave(false); break;
+      case 'save_as': doSave(true); break;
+      case 'open': doOpen(); break;
+      case 'new': doNew(); break;
+      case 'build': doBuild(); break;
+      case 'comment': toggleComment(); break;
+      case 'shortcuts': showShortcutsModal(); break;
+    }
+  }
+  window.__s6Shortcut = handleShortcut;
+  window.__hostRaised = function () {
+    appendLog('[workbench] window raised from a second launch', 'wb-log-dim');
+    var el = codeEl || $('#wb-code');
+    if (el) el.focus();
+  };
   window.addEventListener('keydown', function (e) {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    var k = e.key.toLowerCase();
-    if (k === 's') { e.preventDefault(); doSave(e.shiftKey); }
-    else if (k === 'o') { e.preventDefault(); doOpen(); }
-    else if (k === 'enter') { e.preventDefault(); runSim(); }
-    else if (k === 'b') { e.preventDefault(); doBuild(); }
+    var mod = e.ctrlKey || e.metaKey;
+    var k = (e.key || '').toLowerCase();
+    if (e.key === 'F5') { e.preventDefault(); handleShortcut(e.shiftKey ? 'halt' : 'run'); return; }
+    if (e.key === 'F10') { e.preventDefault(); handleShortcut('step'); return; }
+    if (e.key === 'F1') { e.preventDefault(); handleShortcut('shortcuts'); return; }
+    if (!mod || e.altKey) return;
+    if (k === 's') { e.preventDefault(); e.stopPropagation(); handleShortcut(e.shiftKey ? 'save_as' : 'save'); }
+    else if (k === 'o') { e.preventDefault(); e.stopPropagation(); handleShortcut('open'); }
+    else if (k === 'n') { e.preventDefault(); e.stopPropagation(); handleShortcut('new'); }
+    else if (k === 'enter') { e.preventDefault(); e.stopPropagation(); handleShortcut('run'); }
+    else if (k === 'b') { e.preventDefault(); e.stopPropagation(); handleShortcut('build'); }
+    else if (k === 'r') { e.preventDefault(); e.stopPropagation(); handleShortcut('reset'); }
+    else if (k === '/') { e.preventDefault(); e.stopPropagation(); handleShortcut('comment'); }
   });
 
   // ------------------------------------------------------------------ Boot
@@ -939,13 +1367,23 @@
     setupMiles();
     wireTransport();
     setupRepl();
+    wireExtraUI();
+    var startTab = (BOOT && BOOT.tab) || '';
+    var tabMap = { memory: 'tab-regs', stats: 'tab-watch', lights: 'tab-pio', xmao: 'tab-xmao' };
+    if (tabMap[startTab]) {
+      var tabBtn = $('#' + tabMap[startTab]);
+      if (tabBtn) tabBtn.click();
+    }
     if (uartLog) uartLog.innerHTML = '';
     appendLog('[workbench] S6F0M Workbench v' + BOOT.version + ' · ' + (hasHost ? 'Rust host connected' : 'preview mode'), 'wb-log-ice');
     appendLog('[workbench] last edited file: ' + currentName + (currentPath ? ' · ' + currentPath : ''), 'wb-log-dim');
-    appendLog('[workbench] Press Ctrl+Enter or Flash & Run to compile and simulate. Miles has Boards, Serial, Wipe, Build UF2, Functions and Docs.', 'wb-log-dim');
+    appendLog('[workbench] Ctrl+Enter run · Ctrl+S save · Ctrl+O open · Ctrl+B build UF2 · F1 shortcuts. Miles has Boards, Serial, Wipe, Build UF2, Functions, Shortcuts and Docs.', 'wb-log-dim');
     // Apply default empty memory/pins state so the tabs are coherent before first run.
     updatePins([]);
+    updateLights(null);
     refreshBoards(false);
+    // Run one simulation so Memory, Stats, Lights and XMAO show real data at once.
+    runSim();
     setInterval(function () { if (hasHost && !activeModal) refreshBoards(false); }, 5000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

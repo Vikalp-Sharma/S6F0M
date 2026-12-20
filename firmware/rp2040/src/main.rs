@@ -17,6 +17,179 @@ use s6vm::{
     is_adc_pin, is_board_pin, is_led_pin, pwm_slice_channel, BResult, Board, PinMode, Vm,
     FLASH_BASE, MAX_NEO_PIXELS, PROGRAM_FLASH_OFFSET,
 };
+use core::cell::UnsafeCell;
+use rp2040_hal::usb::UsbBus;
+use usb_device::{bus::UsbBusAllocator, prelude::*};
+use usbd_serial::SerialPort;
+
+// ---------------------------------------------------------------------------
+// USB CDC serial console (appears as /dev/ttyACM0, VID 0x2e8a PID 0x000a)
+// ---------------------------------------------------------------------------
+
+const USB_TX_CAP: usize = 1024;
+const USB_RX_CAP: usize = 256;
+
+struct UsbBuffers {
+    tx: UnsafeCell<[u8; USB_TX_CAP]>,
+    rx: UnsafeCell<[u8; USB_RX_CAP]>,
+}
+unsafe impl Sync for UsbBuffers {}
+static USB_BUFS: UsbBuffers = UsbBuffers {
+    tx: UnsafeCell::new([0; USB_TX_CAP]),
+    rx: UnsafeCell::new([0; USB_RX_CAP]),
+};
+static mut USB_TX_HEAD: usize = 0;
+static mut USB_TX_LEN: usize = 0;
+static mut USB_RX_HEAD: usize = 0;
+static mut USB_RX_LEN: usize = 0;
+static mut USB_ALLOC: Option<UsbBusAllocator<UsbBus>> = None;
+static mut USB_SERIAL: Option<SerialPort<'static, UsbBus>> = None;
+static mut USB_DEV: Option<UsbDevice<'static, UsbBus>> = None;
+
+fn usb_init() {
+    unsafe {
+        let mut pac = match rp2040_hal::pac::Peripherals::take() {
+            Some(p) => p,
+            None => return,
+        };
+        let mut watchdog = rp2040_hal::watchdog::Watchdog::new(pac.WATCHDOG);
+        let clocks = match rp2040_hal::clocks::init_clocks_and_plls(
+            12_000_000,
+            pac.XOSC,
+            pac.CLOCKS,
+            pac.PLL_SYS,
+            pac.PLL_USB,
+            &mut pac.RESETS,
+            &mut watchdog,
+        ) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let bus = UsbBus::new(pac.USBCTRL_REGS, pac.USBCTRL_DPRAM, clocks.usb_clock, true, &mut pac.RESETS);
+        let alloc_ptr = core::ptr::addr_of_mut!(USB_ALLOC);
+        (*alloc_ptr) = Some(UsbBusAllocator::new(bus));
+        let alloc: &'static UsbBusAllocator<UsbBus> = match (*alloc_ptr).as_ref() {
+            Some(a) => a,
+            None => return,
+        };
+        let serial = SerialPort::new(alloc);
+        let builder = UsbDeviceBuilder::new(alloc, UsbVidPid(0x2e8a, 0x000a))
+            .strings(&[StringDescriptors::default()
+                .manufacturer("Seeed Studio")
+                .product("XIAO RP2040")
+                .serial_number("S6F0M")])
+            .expect("usb strings")
+            .max_packet_size_0(64)
+            .expect("usb ep0 size");
+        let dev = builder
+            .device_class(usbd_serial::USB_CLASS_CDC)
+            .build();
+        *core::ptr::addr_of_mut!(USB_SERIAL) = Some(serial);
+        *core::ptr::addr_of_mut!(USB_DEV) = Some(dev);
+    }
+}
+
+/// Jump to the RP2040 ROM USB bootloader (the same path `reset_usb_boot(0, 0)` uses).
+fn reset_to_bootsel() -> ! {
+    unsafe {
+        let lookup_offset = read_volatile(0x0000_0018u32 as *const u16) as usize;
+        let func_table = read_volatile(0x0000_0014u32 as *const u16) as *const u16;
+        let lookup: extern "C" fn(*const u16, u32) -> *const () =
+            core::mem::transmute(lookup_offset);
+        let reset: extern "C" fn(u32, u32) =
+            core::mem::transmute(lookup(func_table, u16::from_le_bytes(*b"UB") as u32));
+        reset(0, 0);
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+fn usb_tx_push(byte: u8) {
+    unsafe {
+        let tx = &mut *USB_BUFS.tx.get();
+        if USB_TX_LEN < USB_TX_CAP {
+            let idx = (USB_TX_HEAD + USB_TX_LEN) % USB_TX_CAP;
+            tx[idx] = byte;
+            USB_TX_LEN += 1;
+        }
+    }
+}
+
+fn usb_rx_push(byte: u8) {
+    unsafe {
+        let rx = &mut *USB_BUFS.rx.get();
+        if USB_RX_LEN < USB_RX_CAP {
+            let idx = (USB_RX_HEAD + USB_RX_LEN) % USB_RX_CAP;
+            rx[idx] = byte;
+            USB_RX_LEN += 1;
+        }
+    }
+}
+
+fn usb_rx_pop() -> i32 {
+    unsafe {
+        let rx = &*USB_BUFS.rx.get();
+        if USB_RX_LEN == 0 {
+            return -1;
+        }
+        let b = rx[USB_RX_HEAD];
+        USB_RX_HEAD = (USB_RX_HEAD + 1) % USB_RX_CAP;
+        USB_RX_LEN -= 1;
+        b as i32
+    }
+}
+
+#[allow(static_mut_refs)]
+pub fn usb_poll() {
+    unsafe {
+        let dev_ptr = core::ptr::addr_of_mut!(USB_DEV);
+        let ser_ptr = core::ptr::addr_of_mut!(USB_SERIAL);
+        let (Some(dev), Some(serial)) = ((*dev_ptr).as_mut(), (*ser_ptr).as_mut()) else {
+            return;
+        };
+        let _ = dev.poll(&mut [serial]);
+        // Hidden USB behaviour in every S6F0M program: a 1200-baud touch
+        // (opening the port at 1200 bps) reboots straight into BOOTSEL.
+        if serial.line_coding().data_rate() == 1200 {
+            reset_to_bootsel();
+        }
+        let mut rbuf = [0u8; 64];
+        loop {
+            match serial.read(&mut rbuf) {
+                Ok(n) if n > 0 => {
+                    for &b in &rbuf[..n] {
+                        usb_rx_push(b);
+                    }
+                }
+                _ => break,
+            }
+        }
+        let tx = &mut *USB_BUFS.tx.get();
+        loop {
+            let len = USB_TX_LEN;
+            if len == 0 {
+                break;
+            }
+            let head = USB_TX_HEAD;
+            let mut n = len.min(64);
+            if n > USB_TX_CAP - head {
+                n = USB_TX_CAP - head;
+            }
+            let mut tmp = [0u8; 64];
+            tmp[..n].copy_from_slice(&tx[head..head + n]);
+            match serial.write(&tmp[..n]) {
+                Ok(0) => break,
+                Ok(w) => {
+                    USB_TX_HEAD = (head + w) % USB_TX_CAP;
+                    USB_TX_LEN = len - w;
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = dev.poll(&mut [serial]);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Boot, vectors and linker-provided symbols
@@ -130,21 +303,22 @@ fn unreset(bit: u32) {
 }
 
 fn peripheral_resets() {
-    // ADC, IO_BANK0, PADS_BANK0, PIO0, PLL_SYS, PWM, SPI0, UART0.
+    // ADC, IO_BANK0, PADS_BANK0, PIO0, PWM, SPI0, UART0. PLLs, clocks and USB
+    // are set up by rp2040-hal in usb_init().
     unreset(0);
     unreset(5);
     unreset(8);
-    unreset(11);
-    unreset(13);
+    unreset(10);
+    unreset(14);
     unreset(16);
-    unreset(18);
-    unreset(26);
+    unreset(22);
 }
 
 // ---------------------------------------------------------------------------
 // Clock tree: 12 MHz crystal -> PLL_SYS 125 MHz
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)]
 fn clock_init() {
     unsafe {
         // Start the crystal oscillator.
@@ -279,11 +453,19 @@ impl Rp2040Board {
     }
 
     fn init_hardware(&mut self) {
+        // Bring up clocks + USB CDC first. The XIAO then enumerates as a
+        // 2e8a:000a serial port so the Workbench detects it automatically.
+        usb_init();
         peripheral_resets();
-        clock_init();
 
-        // Console: UART0 on D6 (GPIO0, TX) and D7 (GPIO1, RX), 115200 8N1.
+        // Console: UART0 on D6 (GPIO0, TX) and D7 (GPIO1, RX), 115200 8N1, plus USB CDC.
         let _ = self.uart_init(0, 1, 115200);
+
+        // Give the USB host time to enumerate the CDC device.
+        let start = timer_us();
+        while timer_us().wrapping_sub(start) < 400_000 {
+            usb_poll();
+        }
     }
 
     // ---- SIO helpers ----
@@ -427,11 +609,16 @@ impl Rp2040Board {
             wr(PIO0_BASE + 0x00, 1 << 4);
             wr(PIO0_BASE + 0x00, 0);
 
-            // WS2812 800 kHz program. One bit is 10 cycles at 8 MHz.
-            wr(PIO0_BASE + 0x48, 0x6321);
-            wr(PIO0_BASE + 0x4c, 0x1223);
-            wr(PIO0_BASE + 0x50, 0x1200);
-            wr(PIO0_BASE + 0x54, 0xa242);
+            // WS2812 800 kHz program (same pre-assembled pioasm output as
+            // NPXLM / pico-examples ws2812.pio):
+            //   out x, 1      side 0 [2]
+            //   jmp !x, 3     side 1 [1]
+            //   jmp 0         side 1 [4]
+            //   nop           side 0 [4]
+            wr(PIO0_BASE + 0x48, 0x6221);
+            wr(PIO0_BASE + 0x4c, 0x1123);
+            wr(PIO0_BASE + 0x50, 0x1400);
+            wr(PIO0_BASE + 0x54, 0xa442);
 
             // CLKDIV = 15.625 -> 8 MHz side-set clock.
             wr(PIO0_BASE + 0xc8, (15 << 16) | (160 << 8));
@@ -439,11 +626,9 @@ impl Rp2040Board {
             wr(PIO0_BASE + 0xcc, 0x4000_3000);
             // SHIFTCTRL: FJOIN_TX, AUTOPULL, 24-bit output words.
             wr(PIO0_BASE + 0xd0, 0x7002_0000);
-            // PINCTRL: SET and SIDESET both map to the data pin, 1 bit each.
-            let pin_ctrl = ((pin as u32) << 5)
-                | ((pin as u32) << 10)
-                | (1 << 26)
-                | (1 << 29);
+            // PINCTRL: SIDESET_BASE = data pin (bits 14:10),
+            // SIDESET_COUNT = 1 (bits 31:29). OUT/SET/IN counts stay zero.
+            let pin_ctrl = ((pin as u32) << 10) | (1 << 29);
             wr(PIO0_BASE + 0xdc, pin_ctrl);
 
             // GPIO selects PIO0 (F6) with a plain digital pad.
@@ -484,6 +669,13 @@ impl Board for Rp2040Board {
 
     fn gpio_write(&mut self, pin: u8, high: bool) -> BResult<()> {
         pin_valid(pin)?;
+        // lume() works without a separate knot(..., drive): switch to SIO output.
+        if self.modes[pin as usize] != PinMode::Drive as u8 {
+            pad_digital(pin, PinMode::Drive);
+            gpio_func(pin, 5); // SIO
+            self.sio_oe(pin, true);
+            self.modes[pin as usize] = PinMode::Drive as u8;
+        }
         self.sio_out(pin, Self::physical_level(pin, high));
         Ok(())
     }
@@ -520,12 +712,15 @@ impl Board for Rp2040Board {
         pad_digital(pin, PinMode::Drive);
         gpio_func(pin, 4); // PWM
         let (slice, channel_b) = pwm_slice_channel(pin);
-        let base = PWM_BASE + 0x18 + 0x14 * slice as usize;
+        // PWM slice registers start at PWM_BASE + 0x14 * slice:
+        //   +0x00 CSR, +0x04 DIV, +0x08 CTR, +0x0c CC, +0x10 TOP.
+        // The global enable register PWM_EN is at PWM_BASE + 0xA0.
+        let base = PWM_BASE + 0x14 * slice as usize;
         unsafe {
-            wr(PWM_BASE, 1 << slice); // PWM_EN
-            wr(base + 0x04, 125 << 4); // DIV = 125 -> 1 MHz counter
-            wr(base + 0x10, 999); // TOP: 1 kHz
-            wr(base + 0x00, 1); // CS_EN
+            // DIV integer part lives in bits 19:4: 125 -> 1 MHz counter.
+            wr(base + 0x04, 125 << 4);
+            wr(base + 0x10, 999); // TOP = 999 -> 1 kHz PWM
+            wr(base + 0x00, 1); // CSR: EN, free-running, no inversion
             let count = if duty <= 0.0 {
                 0
             } else if duty >= 100.0 {
@@ -540,6 +735,10 @@ impl Board for Rp2040Board {
                 (cur & 0xffff_0000) | count
             };
             wr(base + 0x0c, next);
+            // Enable only this slice; keep other slices running (slice 0 has
+            // both onboard green A and red B, slice 4 has blue B).
+            let en = rd(PWM_BASE + 0xa0);
+            wr(PWM_BASE + 0xa0, en | (1 << slice));
         }
         self.modes[pin as usize] = PinMode::Drive as u8;
         Ok(())
@@ -582,15 +781,16 @@ impl Board for Rp2040Board {
         } else {
             (ms * 1000.0 + 0.5) as u32
         };
-        let start = timer_us();
         let mut remaining = us;
         while remaining > 0 {
-            let step = remaining.min(1_000_000);
+            let step = remaining.min(1_000);
             let step_start = timer_us();
-            while timer_us().wrapping_sub(step_start) < step {}
+            while timer_us().wrapping_sub(step_start) < step {
+                usb_poll();
+            }
             remaining -= step;
         }
-        let _ = start;
+        usb_poll();
     }
 
     fn millis(&mut self) -> f32 {
@@ -632,14 +832,25 @@ impl Board for Rp2040Board {
     }
 
     fn uart_put(&mut self, byte: u8) -> BResult<()> {
+        usb_tx_push(byte);
+        // UART0 is a best-effort mirror. Never let a stalled UART block USB output.
         unsafe {
-            while rd(UART0_BASE + 0x18) & (1 << 5) != 0 {}
-            wr(UART0_BASE, byte as u32);
+            let mut guard = 0u32;
+            while rd(UART0_BASE + 0x18) & (1 << 5) != 0 && guard < 2000 {
+                guard += 1;
+            }
+            if rd(UART0_BASE + 0x18) & (1 << 5) == 0 {
+                wr(UART0_BASE, byte as u32);
+            }
         }
         Ok(())
     }
 
     fn uart_get(&mut self) -> i32 {
+        let usb_byte = usb_rx_pop();
+        if usb_byte >= 0 {
+            return usb_byte;
+        }
         unsafe {
             if rd(UART0_BASE + 0x18) & (1 << 4) != 0 {
                 -1
@@ -804,6 +1015,8 @@ impl Board for Rp2040Board {
             self.sio_out(11, true);
             self.sio_oe(11, true);
             self.modes[11] = PinMode::Drive as u8;
+            // Let the WS2812 supply settle before the first frame (NPXLM delay 1 ms).
+            delay_us(1_000);
         }
         self.neo_pin = pin;
         self.neo_count = count;
@@ -958,14 +1171,15 @@ fn module_len_at_flash() -> Option<usize> {
 pub extern "C" fn rust_entry() -> ! {
     let mut board = Rp2040Board::new();
     board.init_hardware();
-    say(&mut board, "\r\nS6F0M RP2040 runtime v0.1\r\n");
+    say(&mut board, "\r\nS6F0M RP2040 runtime v0.2 · USB CDC 2e8a:000a\r\n");
 
     let len = match module_len_at_flash() {
         Some(len) => len,
         None => {
             say(&mut board, "No S6F0M program found. Flash a UF2 made by s6f0m build.\r\n");
             loop {
-                delay_us(100_000);
+                usb_poll();
+                delay_us(1_000);
             }
         }
     };
@@ -979,39 +1193,63 @@ pub extern "C" fn rust_entry() -> ! {
             say(&mut board, e);
             say(&mut board, "\r\n");
             loop {
-                delay_us(100_000);
+                usb_poll();
+                delay_us(1_000);
             }
         }
     };
 
-    if let Err(e) = vm.run(&mut board, vm.init_idx, &[Value::Unit]) {
+    // Hidden built-in line present in every S6F0M program: send live RAM,
+    // flash and function data over USB CDC and listen for a 1200-baud BOOTSEL touch.
+    {
+        let ram_tenths = ((core::mem::size_of::<Vm>() + 2048) as u32 * 10 + 512) / 1024;
+        let module_kb_tenths = (len as u32 * 10) / 1024;
+        say(&mut board, "[s6f0m] auto serial: USB CDC 115200 · 1200-baud touch = BOOTSEL · RAM ");
+        say_u32(&mut board, ram_tenths / 10);
+        say(&mut board, ".");
+        say_u32(&mut board, ram_tenths % 10);
+        say(&mut board, " KB / 264 KB · module ");
+        say_u32(&mut board, module_kb_tenths / 10);
+        say(&mut board, ".");
+        say_u32(&mut board, module_kb_tenths % 10);
+        say(&mut board, " KB · functions ");
+        say_u32(&mut board, vm.n_funcs() as u32);
+        say(&mut board, "/200\r\n");
+    }
+
+    if let Err(e) = vm.run(&mut board, vm.init_idx, &[]) {
         report_error(&mut board, &vm, e);
         say(&mut board, "Halted.\r\n");
         loop {
-            delay_us(250_000);
+            usb_poll();
+            delay_us(1_000);
         }
     }
     if let Some(state) = vm.state_idx {
-        if let Err(e) = vm.run(&mut board, state, &[Value::Unit]) {
+        if let Err(e) = vm.run(&mut board, state, &[]) {
             report_error(&mut board, &vm, e);
             say(&mut board, "Halted.\r\n");
             loop {
-                delay_us(250_000);
+                usb_poll();
+                delay_us(1_000);
             }
         }
     }
     match vm.pool_idx {
         Some(pool) => loop {
-            if let Err(e) = vm.run(&mut board, pool, &[Value::Unit]) {
+            usb_poll();
+            if let Err(e) = vm.run(&mut board, pool, &[]) {
                 report_error(&mut board, &vm, e);
                 say(&mut board, "Halted. Reset the board to run again.\r\n");
                 loop {
-                    delay_us(250_000);
+                    usb_poll();
+                    delay_us(1_000);
                 }
             }
         },
         None => loop {
-            delay_us(100_000);
+            usb_poll();
+            delay_us(1_000);
         },
     }
 }

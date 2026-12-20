@@ -145,7 +145,7 @@ impl<'a> Loader<'a> {
                         from_file,
                         sp.line,
                         sp.col,
-                        format!("cannot find Fog '{name}'. Put {name}.fog next to the program or in ./fogs/, or use a built-in Fog (Halo, Beacon)"),
+                        format!("cannot find Fog '{name}'. Put {name}.fog next to the program or in ./fogs/, or use a built-in Fog (Halo, Beacon, Npxlm)"),
                     )
                 })?;
                 let src = fs::read_to_string(&path).map_err(|e| {
@@ -445,16 +445,37 @@ fn bin_opcode(op: BinOp) -> Opcode {
 
 fn constant_value(name: &str) -> Option<f32> {
     Some(match name {
-        "true" | "on" => 1.0,
-        "false" | "off" => 0.0,
-        "look" => MODE_LOOK,
-        "drive" => MODE_DRIVE,
-        "rise" => MODE_RISE,
-        "fall" => MODE_FALL,
+        "true" | "on" | "yes" | "high" => 1.0,
+        "false" | "off" | "no" | "low" => 0.0,
+        "look" | "input" => MODE_LOOK,
+        "drive" | "output" => MODE_DRIVE,
+        "rise" | "pullup" | "up" => MODE_RISE,
+        "fall" | "pulldown" | "down" => MODE_FALL,
+        "led" => 17.0,
+        "neopixel" => 12.0,
         other => match pin_lookup(other) {
             Some(pin) => pin as f32,
             None => return None,
         },
+    })
+}
+
+/// Friendly aliases for the 46 built-ins. They compile to the same native
+/// calls, so the function budget and bytecode stay unchanged.
+fn builtin_alias(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "print" | "say" => "yell",
+        "wait" | "sleep" | "delay" => "rest",
+        "sin" => "sine",
+        "cos" => "cosine",
+        "sqrt" => "root",
+        "random" => "roll",
+        "seed" => "sow",
+        "read" => "grab",
+        "write" => "lume",
+        "toggle" => "flip",
+        "mode" => "knot",
+        _ => return None,
     })
 }
 
@@ -492,7 +513,7 @@ impl Compiler {
             ctx.emit_u8(*slot);
         } else if let Some(v) = constant_value(name) {
             ctx.emit_push_num(v);
-        } else if self.callable.contains_key(name) || builtin_by_name(name).is_some() {
+        } else if self.callable.contains_key(name) || builtin_by_name(name).is_some() || builtin_alias(name).is_some() {
             return self.err(sp, format!("function '{name}' must be called with ( )"));
         } else {
             return self.err(sp, format!("unknown name '{name}' (declare it with hold {name} = ...)"));
@@ -587,6 +608,19 @@ impl Compiler {
                 ctx.emit_op(Opcode::Index);
             }
             ExprKind::Call { name, args } => {
+                // Very easy pin shortcuts: on(pin) / off(pin). They write the pin
+                // and switch it to output automatically on the board.
+                if name == "on" || name == "off" {
+                    if args.len() != 1 {
+                        return self.err(sp, format!("'{name}' needs 1 argument (pin)"));
+                    }
+                    self.compile_expr(ctx, &args[0])?;
+                    ctx.emit_push_num(if name == "on" { 1.0 } else { 0.0 });
+                    ctx.emit_op(Opcode::Native);
+                    ctx.emit_u8(NativeId::Lume as u8);
+                    ctx.emit_u8(2);
+                    return Ok(());
+                }
                 if let Some((idx, arity)) = self.callable.get(name).copied() {
                     if args.len() != arity as usize {
                         return self.err(
@@ -600,7 +634,7 @@ impl Compiler {
                     ctx.emit_op(Opcode::Call);
                     ctx.emit_u16(idx);
                     ctx.emit_u8(args.len() as u8);
-                } else if let Some(b) = builtin_by_name(name) {
+                } else if let Some(b) = builtin_by_name(name).or_else(|| builtin_alias(name).and_then(builtin_by_name)) {
                     if args.len() < b.min as usize || args.len() > b.max as usize {
                         let need = if b.min == b.max {
                             format!("{}", b.min)
@@ -1076,9 +1110,9 @@ mod tests {
     fn compiles_minimal_program() {
         let src = "State { knot(D0, drive) }\nPool { flip(D0) rest(500ms) }\n";
         let out = compile_source(src, Some("test.s6"), &base(), &[]).unwrap();
-        assert_eq!(out.stats.api_functions, 48);
+        assert_eq!(out.stats.api_functions, 60);
         assert_eq!(out.stats.program_crafts, 0);
-        assert_eq!(out.stats.total_functions, 50);
+        assert_eq!(out.stats.total_functions, 62);
         assert!(Module::parse(&out.module).is_ok());
     }
 
@@ -1110,5 +1144,17 @@ mod tests {
         let out = compile_source(src, Some("test.s6"), &base(), &[]).unwrap();
         assert_eq!(out.stats.program_crafts, 1);
         assert!(out.craft_names.contains(&"halo".to_string()));
+    }
+
+    #[test]
+    fn loads_builtin_npxlm_fog() {
+        let src = "use Npxlm\nState { pxlcolor(\"red\") pwmcolor(\"blue\") }\nPool { rest(100) }\n";
+        let out = compile_source(src, Some("test.s6"), &base(), &[]).unwrap();
+        assert_eq!(out.stats.program_crafts, 12);
+        assert_eq!(out.stats.total_functions, 74);
+        for name in ["pxlcolor", "pxlwrite", "pxlrgb", "pwmcolor", "pwmwrite", "pwmrgb"] {
+            assert!(out.craft_names.contains(&name.to_string()), "{name}");
+        }
+        assert!(Module::parse(&out.module).is_ok());
     }
 }

@@ -1,0 +1,24 @@
+// Easy syntax demo for the Seeed Studio XIAO RP2040.
+// Setup runs once; Forever loops. on(LED) switches the pin to output.
+let ticks = 0
+
+Setup {
+  say("S6F0M easy syntax is alive")
+  mode(LED, output)
+}
+
+Forever {
+  ticks++
+  on(LED)
+  print("tick", ticks)
+  sleep(400ms)
+  off(LED)
+  if ticks > 3 && ticks < 6 {
+    print("halfway")
+  } elif ticks == 6 {
+    print("done counting")
+  } otherwise {
+    print("still blinking")
+  }
+  sleep(400ms)
+}

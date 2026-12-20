@@ -42,6 +42,7 @@ pub struct MockBoard {
     neo_count: u8,
     neo_pixels: Vec<[u8; 3]>,
     neo_bright: u8,
+    onboard_neo: [u8; 3],
 
     uart_tx: u8,
     uart_rx: u8,
@@ -92,6 +93,7 @@ impl MockBoard {
             neo_count: 0,
             neo_pixels: Vec::new(),
             neo_bright: 100,
+            onboard_neo: [0, 0, 0],
             uart_tx: 0,
             uart_rx: 1,
             uart_baud: 115_200,
@@ -149,6 +151,51 @@ impl MockBoard {
         self.neo_pin.map(|pin| (pin, self.neo_count, self.neo_bright))
     }
 
+    /// Onboard RGB LED PWM duties in percent as (red, green, blue).
+    pub fn rgb_snapshot(&self) -> [f32; 3] {
+        [self.pins[17].pwm, self.pins[16].pwm, self.pins[25].pwm]
+    }
+
+    /// Override the onboard RGB LED duties in percent (used by the Lights panel).
+    pub fn set_rgb_percent(&mut self, r: f32, g: f32, b: f32) {
+        for (pin, value) in [(17usize, r), (16, g), (25, b)] {
+            let v = value.clamp(0.0, 100.0);
+            self.pins[pin].mode = Some(PinMode::Drive);
+            self.pins[pin].pwm = v;
+        }
+    }
+
+    /// NeoPixel buffer with strip brightness applied, one RGB triple per pixel.
+    pub fn neo_pixels_snapshot(&self) -> Vec<[u8; 3]> {
+        self.neo_pixels
+            .iter()
+            .map(|px| {
+                [
+                    (px[0] as u32 * self.neo_bright as u32 / 100) as u8,
+                    (px[1] as u32 * self.neo_bright as u32 / 100) as u8,
+                    (px[2] as u32 * self.neo_bright as u32 / 100) as u8,
+                ]
+            })
+            .collect()
+    }
+
+    /// Override one NeoPixel colour in the strip buffer (used by the Lights panel).
+    pub fn set_neo_pixel_rgb(&mut self, index: usize, rgb: [u8; 3]) {
+        if let Some(px) = self.neo_pixels.get_mut(index) {
+            *px = rgb;
+        }
+    }
+
+    /// Onboard WS2812 NeoPixel LED colour on NEOPIX (always present).
+    pub fn onboard_neo_snapshot(&self) -> [u8; 3] {
+        self.onboard_neo
+    }
+
+    /// Override the onboard NeoPixel LED colour (used by the Lights panel).
+    pub fn set_onboard_neo_rgb(&mut self, rgb: [u8; 3]) {
+        self.onboard_neo = rgb;
+    }
+
     fn hw(&mut self, line: &str) {
         if self.trace {
             self.out.push_str("[hw] ");
@@ -185,6 +232,8 @@ impl Board for MockBoard {
 
     fn gpio_write(&mut self, pin: u8, high: bool) -> BResult<()> {
         self.check_pin(pin)?;
+        // Writing a pin makes it an output even when knot(..., drive) was omitted.
+        self.pins[pin as usize].mode = Some(PinMode::Drive);
         self.pins[pin as usize].level = high;
         self.hw(&format!("lume {} {}", pin_label(pin), if high { "on" } else { "off" }));
         Ok(())

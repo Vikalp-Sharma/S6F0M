@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,7 +26,7 @@ use wry::http::Request;
 #[cfg(target_os = "linux")]
 use tao::platform::unix::WindowExtUnix;
 #[cfg(target_os = "linux")]
-use wry::WebViewBuilderExtUnix;
+use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 #[cfg(target_os = "linux")]
 use gtk::prelude::*;
 use wry::WebViewBuilder;
@@ -35,6 +37,8 @@ const DEFAULT_SOURCE: &str = include_str!("../../../examples/rgb.s6");
 
 enum HostEvent {
     Reply(u64, String),
+    Raise,
+    Key(String),
 }
 
 struct HostState {
@@ -66,6 +70,17 @@ fn config_dir() -> PathBuf {
         }
     }
     home_dir().join(".config").join("s6f0m")
+}
+
+#[cfg(unix)]
+fn instance_socket() -> PathBuf {
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir).join("s6f0m-workbench.sock");
+        }
+    }
+    let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
+    env::temp_dir().join(format!("s6f0m-workbench-{user}.sock"))
 }
 
 fn with_mfbs(name: &str) -> String {
@@ -265,6 +280,69 @@ fn pins_json(board: &MockBoard) -> (Vec<Value>, bool) {
     (pins, neo_active)
 }
 
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let h = ((h % 360.0) + 360.0) % 360.0;
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (r + m, g + m, b + m)
+}
+
+fn lights_json(board: &MockBoard) -> Value {
+    let rgb = board.rgb_snapshot();
+    let neo = board.onboard_neo_snapshot();
+    let strip = board.neo_snapshot().map(|(pin, count, bright)| {
+        let pixels: Vec<Value> = board
+            .neo_pixels_snapshot()
+            .into_iter()
+            .map(|px| json!({ "r": px[0], "g": px[1], "b": px[2] }))
+            .collect();
+        json!({
+            "active": true,
+            "pin": pin_short_name(pin),
+            "count": count,
+            "bright": bright,
+            "pixels": pixels,
+        })
+    });
+    json!({
+        "rgb": { "r": rgb[0], "g": rgb[1], "b": rgb[2] },
+        "neo": { "r": neo[0], "g": neo[1], "b": neo[2] },
+        "strip": strip,
+    })
+}
+
+fn apply_light_override(board: &mut MockBoard, light: &Value) {
+    let hue = light.get("hue").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let sat = light.get("sat").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32 / 100.0;
+    let bright = light.get("bright").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32 / 100.0;
+    let (r, g, b) = hsv_to_rgb(hue, sat, bright);
+    let target = light.get("target").and_then(|v| v.as_str()).unwrap_or("rgb");
+    let rgb8 = [
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    ];
+    if target == "pixel" {
+        let index = light.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        board.set_neo_pixel_rgb(index, rgb8);
+    } else if target == "neo" {
+        board.set_onboard_neo_rgb(rgb8);
+    } else {
+        board.set_rgb_percent(r * 100.0, g * 100.0, b * 100.0);
+    }
+}
+
 fn cmd_run(st: &HostState, data: &Value) -> Value {
     let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("untitled.mfbs");
@@ -289,7 +367,7 @@ fn cmd_run(st: &HostState, data: &Value) -> Value {
     };
     let mut runtime_error: Option<String> = None;
     let mut error_line = 0u32;
-    let mut run = |v: &mut Vm, b: &mut MockBoard, idx: u16| -> Result<(), s6vm::S6Error> {
+    let run = |v: &mut Vm, b: &mut MockBoard, idx: u16| -> Result<(), s6vm::S6Error> {
         v.run(b, idx, &[]).map(|_| ())
     };
     let init_idx = vm.init_idx;
@@ -320,7 +398,11 @@ fn cmd_run(st: &HostState, data: &Value) -> Value {
         }
     }
     let log = board.take_output();
+    if let Some(light) = data.get("light") {
+        apply_light_override(&mut board, light);
+    }
     let (pins, neo_active) = pins_json(&board);
+    let lights = lights_json(&board);
 
     let module_len = compiled.module.len();
     let vm_ram = std::mem::size_of_val(&vm) + 2048;
@@ -367,6 +449,7 @@ fn cmd_run(st: &HostState, data: &Value) -> Value {
         "globals": module.n_globals,
         "pins": pins,
         "neo_active": neo_active,
+        "lights": lights,
         "memory": mem,
         "stats": stats,
     })
@@ -504,6 +587,40 @@ fn mount_rpi() -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find(|p| p.is_dir())
+}
+
+/// Find the mounted RPI-RP2 drive, trying udisksctl when it is plugged in but
+/// not mounted yet (common on desktops without automatic removable mounting).
+fn ensure_rpi_mount() -> Option<PathBuf> {
+    if let Some(path) = mount_rpi() {
+        return Some(path);
+    }
+    let label = Path::new("/dev/disk/by-label/RPI-RP2");
+    if label.exists() {
+        let _ = std::process::Command::new("udisksctl")
+            .arg("mount")
+            .arg("-b")
+            .arg(label)
+            .output();
+        std::thread::sleep(Duration::from_millis(800));
+    }
+    mount_rpi()
+}
+
+fn flash_uf2_file(file: &Path) -> Value {
+    let Some(mount) = ensure_rpi_mount() else {
+        return json!({ "error": "RPI-RP2 drive not found. Hold BOOT while plugging USB, wait for the drive, then try again." });
+    };
+    let name = file_name_of(file);
+    let dest = mount.join(&name);
+    match fs::copy(file, &dest) {
+        Ok(bytes) => json!({
+            "file": file.to_string_lossy(),
+            "mount": mount.to_string_lossy(),
+            "bytes": bytes,
+        }),
+        Err(e) => json!({ "error": format!("copy failed: {e}") }),
+    }
 }
 
 fn board_lists() -> (Vec<Value>, Vec<Value>) {
@@ -653,9 +770,9 @@ fn cmd_wipe(_st: &mut HostState, data: &Value) -> Value {
         Ok(port) => {
             drop(port);
             std::thread::sleep(Duration::from_millis(700));
-            let mount = mount_rpi().is_some();
             let xiao = board_lists().0;
             let boot = xiao.iter().any(|v| v.get("kind").and_then(|k| k.as_str()) == Some("bootsel"));
+            let mount = mount_rpi().is_some() || ensure_rpi_mount().is_some();
             if boot || mount {
                 json!({ "ok": true, "message": format!("1200-baud touch sent to {path}. BOOTSEL is active. Use Copy UF2 to RPI-RP2 to erase and flash.") })
             } else {
@@ -674,19 +791,7 @@ fn cmd_bootsel_flash() -> Value {
     else {
         return json!({ "canceled": true });
     };
-    let Some(mount) = mount_rpi() else {
-        return json!({ "error": "RPI-RP2 drive not found. Hold BOOT while plugging USB, wait for the drive, then try again." });
-    };
-    let name = file_name_of(&file);
-    let dest = mount.join(&name);
-    match fs::copy(&file, &dest) {
-        Ok(bytes) => json!({
-            "file": file.to_string_lossy(),
-            "mount": mount.to_string_lossy(),
-            "bytes": bytes,
-        }),
-        Err(e) => json!({ "error": format!("copy failed: {e}") }),
-    }
+    flash_uf2_file(&file)
 }
 
 // ---------------------------------------------------------------------------
@@ -875,6 +980,94 @@ fn cmd_build(st: &HostState, data: &Value) -> Value {
     }
 }
 
+/// Build a UF2, send a 1200-baud touch to the XIAO, wait for RPI-RP2 and copy
+/// the image. This is the same flow as Arduino IDE / picotool upload.
+fn cmd_flash(st: &mut HostState, data: &Value) -> Value {
+    let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("untitled.mfbs");
+    let compiled = match compile_for(st, content, name) {
+        Ok(c) => c,
+        Err(err) => return err,
+    };
+    let uf2 = match build_firmware(&compiled.module) {
+        Ok(u) => u,
+        Err(e) => return json!({ "error": e }),
+    };
+    let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("program");
+    let dir = st.config_dir.join("flash");
+    let _ = fs::create_dir_all(&dir);
+    let file = dir.join(format!("{stem}.uf2"));
+    if let Err(e) = fs::write(&file, &uf2) {
+        return json!({ "error": format!("cannot write {}: {e}", file.display()) });
+    }
+    let built = file.to_string_lossy().to_string();
+    // Release the serial monitor so the 1200-baud touch can open the port.
+    st.serial = None;
+    st.serial_buf.clear();
+
+    let (xiao, _) = board_lists();
+    let cdc_path = xiao
+        .iter()
+        .find(|d| d.get("kind").and_then(|k| k.as_str()) == Some("cdc"))
+        .and_then(|d| d.get("path").and_then(|p| p.as_str()))
+        .map(|s| s.to_string());
+    let mut touched: Option<String> = None;
+
+    if mount_rpi().is_none() && ensure_rpi_mount().is_none() {
+        if let Some(path) = &cdc_path {
+            match serialport::new(path, 1200).timeout(Duration::from_millis(100)).open() {
+                Ok(port) => {
+                    drop(port);
+                    touched = Some(path.clone());
+                }
+                Err(e) => {
+                    return json!({ "ok": false, "flashed": false, "built": built, "error": format!("cannot open {path} at 1200 baud: {e}. Close Serial Monitor and try again.") });
+                }
+            }
+            let started = std::time::Instant::now();
+            while started.elapsed().as_millis() < 8000 {
+                if mount_rpi().is_some()
+                    || Path::new("/dev/disk/by-label/RPI-RP2").exists()
+                    || board_lists().0.iter().any(|d| d.get("kind").and_then(|k| k.as_str()) == Some("bootsel"))
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+    let mut mount = None;
+    for _ in 0..20 {
+        if let Some(m) = ensure_rpi_mount() {
+            mount = Some(m);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let Some(mount) = mount else {
+        let msg = if cdc_path.is_some() || touched.is_some() {
+            "RPI-RP2 drive did not appear. The board may need a manual BOOT press: unplug, hold BOOT, plug USB, then click Flash & Run."
+        } else {
+            "No XIAO serial port or RPI-RP2 drive found. Hold BOOT while plugging USB, then click Flash & Run."
+        };
+        return json!({ "ok": false, "flashed": false, "built": built, "touched": touched, "error": msg });
+    };
+    let dest = mount.join(file.file_name().unwrap_or_default());
+    match fs::copy(&file, &dest) {
+        Ok(bytes) => json!({
+            "ok": true,
+            "flashed": true,
+            "built": built,
+            "touched": touched,
+            "mount": mount.to_string_lossy(),
+            "dest": dest.to_string_lossy(),
+            "bytes": bytes,
+            "message": "BOOTSEL via 1200-baud touch. UF2 copied; the XIAO reboots into the new S6F0M program.",
+        }),
+        Err(e) => json!({ "ok": false, "flashed": false, "built": built, "error": format!("copy failed: {e}") }),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IPC dispatcher
 // ---------------------------------------------------------------------------
@@ -898,6 +1091,7 @@ fn handle_command(state: &Arc<Mutex<HostState>>, cmd: &str, data: &Value) -> Val
         "convert" => cmd_convert(data),
         "save_fog" => cmd_save_fog(data),
         "build" => cmd_build(&st, data),
+        "flash" => cmd_flash(&mut st, data),
         "run" => cmd_run(&st, data),
         "serial_connect" => cmd_serial_connect(&mut st, data),
         "serial_poll" => cmd_serial_poll(&mut st),
@@ -928,12 +1122,60 @@ fn self_test() -> i32 {
     let pins = run.get("pins").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
     let total = run.pointer("/stats/total_functions").and_then(|v| v.as_u64()).unwrap_or(0);
     let ram = run.pointer("/memory/ram_used_kb").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let light_rgb = cmd_run(&st, &json!({ "content": DEFAULT_SOURCE, "name": "rgb.mfbs", "cycles": 1, "light": { "target": "rgb", "hue": 120, "sat": 100, "bright": 100 } }));
+    let g_ok = light_rgb.pointer("/lights/rgb/g").and_then(|v| v.as_f64()).unwrap_or(0.0) > 95.0;
+    let r_ok = light_rgb.pointer("/lights/rgb/r").and_then(|v| v.as_f64()).unwrap_or(100.0) < 5.0;
+    let light_neo = cmd_run(&st, &json!({ "content": DEFAULT_SOURCE, "name": "rgb.mfbs", "cycles": 1, "light": { "target": "neo", "hue": 240, "sat": 100, "bright": 100 } }));
+    let b_ok = light_neo.pointer("/lights/neo/b").and_then(|v| v.as_u64()).unwrap_or(0) > 245;
+    let lights_ok = g_ok && r_ok && b_ok;
     let compiled = compile_for(&st, DEFAULT_SOURCE, "rgb.mfbs");
     let uf2 = compiled.ok().and_then(|c| build_firmware(&c.module).ok()).map(|u| u.len()).unwrap_or(0);
     let css = INDEX_HTML.len();
-    println!("self-test: run_ok={ok} log_lines={} pins={pins} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} desktop_html_bytes={css}", log.lines().count());
+    println!("self-test: run_ok={ok} log_lines={} pins={pins} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} lights_ok={lights_ok} desktop_html_bytes={css}", log.lines().count());
     let _ = fs::remove_dir_all(&dir);
-    if ok && total > 0 && pins > 0 && uf2 > 0 { 0 } else { 1 }
+    if ok && total > 0 && pins > 0 && uf2 > 0 && lights_ok { 0 } else { 1 }
+}
+
+#[cfg(target_os = "linux")]
+fn install_shortcut_handler<W: gtk::prelude::IsA<gtk::Widget>>(
+    widget: &W,
+    proxy: tao::event_loop::EventLoopProxy<HostEvent>,
+) {
+    widget.connect_key_press_event(move |_, ev| {
+        use gtk::gdk::keys::constants as K;
+        let key = ev.keyval();
+        let state = ev.state();
+        let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+        let mut action: Option<&'static str> = None;
+        if key == K::F5 {
+            action = Some(if shift { "halt" } else { "run" });
+        } else if key == K::F10 {
+            action = Some("step");
+        } else if key == K::F1 {
+            action = Some("shortcuts");
+        } else if ctrl {
+            if key == K::Return || key == K::KP_Enter {
+                action = Some("run");
+            } else if let Some(ch) = key.to_unicode() {
+                action = match ch.to_ascii_lowercase() {
+                    's' => Some(if shift { "save_as" } else { "save" }),
+                    'o' => Some("open"),
+                    'n' => Some("new"),
+                    'b' => Some("build"),
+                    'r' => Some("reset"),
+                    '/' => Some("comment"),
+                    _ => None,
+                };
+            }
+        }
+        if let Some(a) = action {
+            let _ = proxy.send_event(HostEvent::Key(a.to_string()));
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
+    });
 }
 
 fn main() {
@@ -941,7 +1183,111 @@ fn main() {
     if args.iter().any(|a| a == "--self-test") {
         std::process::exit(self_test());
     }
+    if args.iter().any(|a| a == "--boards") {
+        let out = serde_json::to_string_pretty(&cmd_list_boards()).unwrap_or_else(|_| "{}".to_string());
+        println!("{out}");
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--flash") {
+        let Some(file) = args.get(pos + 1).map(PathBuf::from) else {
+            eprintln!("usage: s6f0m-workbench --flash <file.uf2>");
+            std::process::exit(2);
+        };
+        let out = flash_uf2_file(&file);
+        println!("{out}");
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--touch") {
+        let path = args.get(pos + 1).cloned().unwrap_or_else(|| "/dev/ttyACM0".to_string());
+        let dir = env::temp_dir().join(format!("s6f0m-touch-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut st = HostState {
+            config_dir: dir.clone(),
+            current_path: None,
+            current_name: "touch".to_string(),
+            serial: None,
+            serial_buf: Vec::new(),
+        };
+        let out = cmd_wipe(&mut st, &json!({ "path": path }));
+        println!("{out}");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--serial-listen") {
+        let port = args.get(pos + 1).cloned().unwrap_or_else(|| "/dev/ttyACM0".to_string());
+        let ms: u64 = args.get(pos + 2).and_then(|s| s.parse().ok()).unwrap_or(2000);
+        let dir = env::temp_dir().join(format!("s6f0m-serial-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut st = HostState {
+            config_dir: dir.clone(),
+            current_path: None,
+            current_name: "serial".to_string(),
+            serial: None,
+            serial_buf: Vec::new(),
+        };
+        let c = cmd_serial_connect(&mut st, &json!({ "path": port, "baud": 115200 }));
+        println!("serial_connect: {c}");
+        let started = std::time::Instant::now();
+        let mut connected = c.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        while connected && started.elapsed().as_millis() < ms as u128 {
+            let r = cmd_serial_poll(&mut st);
+            if let Some(lines) = r.get("lines").and_then(|v| v.as_array()) {
+                for line in lines {
+                    if let Some(s) = line.as_str() {
+                        println!("{s}");
+                    }
+                }
+            }
+            connected = r.get("connected").and_then(|v| v.as_bool()).unwrap_or(false);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let _ = cmd_serial_disconnect(&mut st);
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
     let preview_phone = env::var("S6F0M_PREVIEW_PHONE").is_ok();
+
+    // Linux: prefer XWayland when DISPLAY is present. GTK's Wayland path can
+    // start without showing a usable WebKit surface on some desktops. Also
+    // disable WebKit's compositing/DMABUF paths, which are a common source of
+    // blank or missing windows in VMs and on NVIDIA/Wayland systems.
+    #[cfg(target_os = "linux")]
+    {
+        if env::var_os("GDK_BACKEND").is_none() && env::var_os("DISPLAY").is_some() {
+            env::set_var("GDK_BACKEND", "x11");
+        }
+        if env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+            env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+        }
+        if env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+
+    // Single instance: a second launch wakes and focuses the existing window
+    // instead of opening a duplicate window.
+    #[cfg(unix)]
+    let instance = if preview_phone || env::var_os("S6F0M_MULTI").is_some() {
+        None
+    } else {
+        let path = instance_socket();
+        if let Ok(mut stream) = UnixStream::connect(&path) {
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+            let _ = stream.write_all(b"raise\n");
+            let _ = stream.flush();
+            println!("S6F0M Workbench is already open; raised the existing window.");
+            std::process::exit(0);
+        }
+        let _ = fs::remove_file(&path);
+        match UnixListener::bind(&path) {
+            Ok(listener) => Some((listener, path)),
+            Err(e) => {
+                eprintln!("warning: single-instance socket unavailable: {e}");
+                None
+            }
+        }
+    };
+
     let config = config_dir();
     let _ = fs::create_dir_all(&config);
 
@@ -979,7 +1325,12 @@ fn main() {
         "version": env!("CARGO_PKG_VERSION"),
         "fogs": fog_names(),
     });
-    let init_script = format!("window.__BOOT = {};", boot);
+    let mut init_script = format!("window.__BOOT = {};", boot);
+    if let Ok(tab) = std::env::var("S6F0M_TAB") {
+        if matches!(tab.as_str(), "memory" | "stats" | "lights" | "xmao") {
+            init_script.push_str(&format!("\nwindow.__BOOT.tab = {tab:?};"));
+        }
+    }
     // Development helper: load the phone UI in a narrow window with a mock host.
     let phone_mock = r#"window.S6Host = { postMessage: function (raw) {
         var req = JSON.parse(raw); var d = req.data || {};
@@ -987,6 +1338,16 @@ fn main() {
         if (req.cmd === 'boot') { reply({ content: window.__PREVIEW_SRC || '', name: 'rgb.mfbs', path: null, version: '0.1.0', fogs: ['Thermo'] }); }
         else if (req.cmd === 'list_boards') { reply({ xiao: [], all: [] }); }
         else if (req.cmd === 'autosave') { reply({ ok: true }); }
+        else if (req.cmd === 'run') { reply({ log: 'S6F0M tint: onboard RGB PWM\ntint 50 50 50', cycles: 2, error_line: 0, module_bytes: 440, neo_active: false, lights: { rgb: { r: 50, g: 50, b: 50 }, neo: { r: 0, g: 0, b: 0 }, strip: null },
+            stats: { total_functions: 62, budget: 200, api_functions: 60, fog_functions_used: 0, program_crafts: 0, entries: 2, vm_functions: 50, globals: 0, code_bytes: 420, data_bytes: 61 },
+            memory: { ram_used_kb: 11.8, ram_total_kb: 264, flash_used_kb: 78.4, flash_total_kb: 2048, rows: [
+              { region: 'SRAM', range: '0x20000000..0x20042000', used: '11.8 KB / 264 KB', accent: 'ice' },
+              { region: 'Flash ROM', range: '0x10000000..0x10200000', used: '78.4 KB / 2048 KB' },
+              { region: 'Runtime image', range: '0x10000000..0x10020000', used: '35.3 KB / 128 KB slot' },
+              { region: 'Program module', range: '0x10020000..0x100201B8', used: '0.43 KB · 420 B code+data' },
+              { region: 'BootROM', range: '0x00000000..0x00004000', used: '16 KB (Read-Only)' }
+            ] },
+            pins: [ { name: 'LEDR', dir: 'PWM · OUT', value: '50%', activity: 'PWM glow' }, { name: 'LEDG', dir: 'PWM · OUT', value: '50%', activity: 'PWM glow' }, { name: 'LEDB', dir: 'PWM · OUT', value: '50%', activity: 'PWM glow' } ] }); }
         else { reply({}); }
     } };"#;
     let (page_html, page_script, win_w, win_h, title) = if preview_phone {
@@ -1041,6 +1402,35 @@ fn main() {
     #[cfg(not(target_os = "linux"))]
     let webview = builder.build(&window).expect("cannot create webview");
 
+    // Wake up the existing window when a second copy of the app is started.
+    #[cfg(unix)]
+    let instance_path = instance.as_ref().map(|(_, p)| p.clone());
+    #[cfg(unix)]
+    if let Some((listener, _)) = instance {
+        let proxy_raise = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(mut stream) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 32];
+                        let _ = stream.read(&mut buf);
+                        let _ = proxy_raise.send_event(HostEvent::Raise);
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+
+    // Let the Rust/GTK side receive IDE shortcuts first, so WebKit never eats
+    // Ctrl+S / Ctrl+O / Ctrl+R / F5 for its own browser actions.
+    #[cfg(target_os = "linux")]
+    {
+        install_shortcut_handler(&webview.webview(), event_loop.create_proxy());
+        install_shortcut_handler(window.gtk_window(), event_loop.create_proxy());
+    }
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -1048,10 +1438,32 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                #[cfg(unix)]
+                if let Some(ref p) = instance_path {
+                    let _ = fs::remove_file(p);
+                }
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(HostEvent::Reply(id, json_text)) => {
                 let script = format!("window.__hostReply({id}, {json_text});");
+                let _ = webview.evaluate_script(&script);
+            }
+            Event::UserEvent(HostEvent::Raise) => {
+                #[cfg(target_os = "linux")]
+                {
+                    let gwin = window.gtk_window();
+                    gwin.set_visible(true);
+                    gwin.deiconify();
+                    gwin.present();
+                }
+                window.set_minimized(false);
+                window.set_visible(true);
+                window.set_focus();
+                let _ = webview.evaluate_script("window.__hostRaised && window.__hostRaised();");
+            }
+            Event::UserEvent(HostEvent::Key(name)) => {
+                let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                let script = format!("window.__s6Shortcut && window.__s6Shortcut('{safe}');");
                 let _ = webview.evaluate_script(&script);
             }
             _ => {}

@@ -6,7 +6,7 @@
 android/
   AndroidManifest.xml
   res/xml/device_filter.xml        USB attach filter (0x2e8a, 0x2886)
-  res/mipmap-*/ic_launcher.png     S6F0M emblem
+  res/mipmap-*/ic_launcher.png     S6F0M app icon (dark rounded square with chrome emblem)
   assets/index.html                Stitch phone UI + offline Tailwind/fonts + phone.js
   assets/default.s6                first-run source
   src/com/s6f0m/workbench/MainActivity.java
@@ -61,7 +61,7 @@ All attached USB devices are listed (`all`); `xiao` is a filtered subset. Detect
 
 ### CDC serial
 
-`CdcPort.open` claims the CDC communication interface (class 2) and data interface (class 10), finds bulk IN/OUT endpoints, sends `SET_LINE_CODING` (115200 8N1) and `SET_CONTROL_LINE_STATE` (DTR+RTS), then `serial_poll` performs 15 ms bulk reads and splits CR/LF lines. `serial_write` sends bulk OUT data. Supported firmware: any XIAO CDC sketch (Arduino `Serial`, MicroPython, CircuitPython). S6F0M v0.1.0 UF2 firmware uses UART0 on D6/D7 and does not expose USB CDC.
+`CdcPort.open` claims the CDC communication interface (class 2) and data interface (class 10), finds bulk IN/OUT endpoints, sends `SET_LINE_CODING` (115200 8N1) and `SET_CONTROL_LINE_STATE` (DTR+RTS), then `serial_poll` performs 15 ms bulk reads and splits CR/LF lines. `serial_write` sends bulk OUT data. Supported firmware: any XIAO CDC sketch (Arduino `Serial`, MicroPython, CircuitPython) and S6F0M v0.2 UF2 firmware, which exposes USB CDC as `Seeed Studio XIAO RP2040` (VID `0x2e8a`, PID `0x000a`). The v0.2 firmware also accepts the 1200-baud touch and reboots into BOOTSEL by itself.
 
 ### Wipe
 
