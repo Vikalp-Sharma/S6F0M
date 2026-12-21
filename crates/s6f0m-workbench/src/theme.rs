@@ -4,15 +4,15 @@ use egui::{
     Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, TextStyle, Visuals,
 };
 
-pub const BG: Color32 = Color32::from_rgb(9, 12, 17);
-pub const PANEL: Color32 = Color32::from_rgb(15, 19, 27);
-pub const PANEL2: Color32 = Color32::from_rgb(21, 26, 36);
-pub const PANEL3: Color32 = Color32::from_rgb(28, 35, 48);
-pub const LINE: Color32 = Color32::from_rgb(35, 43, 58);
-pub const LINE_HI: Color32 = Color32::from_rgb(54, 67, 90);
-pub const TEXT: Color32 = Color32::from_rgb(232, 238, 246);
-pub const DIM: Color32 = Color32::from_rgb(148, 160, 180);
-pub const MUTE: Color32 = Color32::from_rgb(96, 109, 130);
+pub const BG: Color32 = Color32::from_rgb(8, 11, 16);
+pub const PANEL: Color32 = Color32::from_rgb(12, 16, 22);
+pub const PANEL2: Color32 = Color32::from_rgb(17, 22, 30);
+pub const PANEL3: Color32 = Color32::from_rgb(25, 32, 43);
+pub const LINE: Color32 = Color32::from_rgb(31, 39, 52);
+pub const LINE_HI: Color32 = Color32::from_rgb(52, 65, 86);
+pub const TEXT: Color32 = Color32::from_rgb(232, 238, 247);
+pub const DIM: Color32 = Color32::from_rgb(144, 156, 176);
+pub const MUTE: Color32 = Color32::from_rgb(92, 106, 128);
 pub const ICE: Color32 = Color32::from_rgb(147, 197, 253);
 pub const SAGE: Color32 = Color32::from_rgb(134, 239, 172);
 pub const AMBER: Color32 = Color32::from_rgb(226, 192, 141);
@@ -23,14 +23,14 @@ pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const VIOLET: Color32 = Color32::from_rgb(167, 139, 250);
 pub const HW_TEXT: Color32 = Color32::from_rgb(124, 140, 164);
 
-pub const TK_KW: Color32 = Color32::from_rgb(147, 197, 253);
-pub const TK_FN: Color32 = Color32::from_rgb(226, 192, 141);
+pub const TK_KW: Color32 = Color32::from_rgb(130, 198, 255);
+pub const TK_FN: Color32 = Color32::from_rgb(242, 200, 128);
 pub const TK_PIN: Color32 = Color32::from_rgb(134, 239, 172);
-pub const TK_STR: Color32 = Color32::from_rgb(214, 188, 152);
-pub const TK_NUM: Color32 = Color32::from_rgb(196, 181, 253);
-pub const TK_COM: Color32 = Color32::from_rgb(86, 98, 117);
+pub const TK_STR: Color32 = Color32::from_rgb(152, 230, 178);
+pub const TK_NUM: Color32 = Color32::from_rgb(204, 182, 255);
+pub const TK_COM: Color32 = Color32::from_rgb(100, 114, 136);
 pub const TK_FOG: Color32 = Color32::from_rgb(103, 232, 249);
-pub const TK_OP: Color32 = Color32::from_rgb(148, 163, 184);
+pub const TK_OP: Color32 = Color32::from_rgb(154, 170, 192);
 
 pub const FONT_MONO_REG: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 pub const FONT_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");

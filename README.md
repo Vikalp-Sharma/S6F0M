@@ -3,7 +3,7 @@
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
 ![Target](https://img.shields.io/badge/target-XIAO%20RP2040%20%C2%B7%20RP2040-1f6feb)
 ![Bytecode](https://img.shields.io/badge/bytecode-S6F1-93C5FD)
-![Version](https://img.shields.io/badge/version-0.3.2-E2E8F0)
+![Version](https://img.shields.io/badge/version-0.4.0-E2E8F0)
 ![Tests](https://img.shields.io/badge/tests-29%20passing-2ea043)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
@@ -23,7 +23,7 @@ Release files (also built locally into `dist/`, which is ignored by git):
 | File | Size | Purpose |
 |---|---:|---|
 | `S6F0M-Workbench.apk` | ~2.1 MB | Phone app (v0.2.4 debug-signed, sideload with “Install unknown apps”) |
-| `s6f0m-workbench` | ~5.8 MB | Linux x86-64 desktop Workbench (v0.3.0 **100% pure Rust**, OpenGL 3D, embedded TTF fonts & assets) |
+| `s6f0m-workbench` | ~5.8 MB | Linux x86-64 desktop Workbench (v0.4.0 **100% pure Rust**, GLSL studio chamber + detailed OpenGL 3D XIAO, 60fps animations, embedded TTF fonts & assets) |
 | `s6f0m` | ~0.64 MB | CLI: check, run, build UF2, convert, inspect pins/bytecode |
 | `*.uf2` | 257–269 KB each | Prebuilt example firmware: blink, rgb, halo, halo8, adc, easy, npxlm, thermo |
 
@@ -58,7 +58,7 @@ dist/s6f0m build examples/npxlm.s6 -o npxlm.uf2
 
 The desktop app (`crates/s6f0m-workbench`) is built entirely in **pure Rust** using `eframe` 0.29 + `egui` 0.29 + `glow` 0.14 (OpenGL) + `image` 0.25. There is **zero HTML, zero CSS, zero JavaScript, and zero WebView (`wry`/`tao`/`gtk`)** anywhere in the crate or repository. Fonts (`JetBrains Mono`, `Plus Jakarta Sans`, `Space Grotesk`), icons, emblem, 8 examples, and 4 Fogs are embedded straight into the binary for offline use.
 
-- **Header:** emblem, `S6F0M v0.3.2`, live USB badge, machined vector-icon transport (**Flash & Run** with live error gate and triangle → spinner animation, **Simulate**, **UF2**, **Serial**), **Σ Functions**, **Keys**, and **Miles** menu (outside-click dismiss).
+- **Header:** emblem, `S6F0M v0.4.0`, live pulsing USB badge, centered machined vector-icon transport (**Flash & Run** with live error gate, soft glow, and triangle → spinner animation, **Simulate**, **UF2**, **Serial**), **Σ Functions**, **Keys**, and **Miles** menu (outside-click dismiss).
 - **Editor & Live Autocomplete:** custom syntax highlighter, clickable line-number breakpoint gutter, error-line highlighting, formatter, `#` comment toggle, Find, Go to Line, and **live inline ghost text + floating suggestion popup** (`EASY`/`KW`/`FN`/`PIN`/`FOG`/`VAR` badges, `Tab`/`Enter` accept, `↑↓` pick, `Esc` dismiss, click accept). The toolbar **`Auto: Smart | Easy | Classic | Funcs`** menu changes completion ranking preference and learns your accepted frequency in `~/.config/s6f0m/autocomplete.json` (with **Reset learned**).
 - **Saved-only project reload:** only explicitly saved files reload on launch (`state.json` `path`). Unsaved drafts and stale `last.mfbs` files are discarded on startup, and starting a new/example file never overwrites a previously saved file.
 - **Solid-Depth OpenGL 3D XIAO RP2040 (`src/xiao3d.rs`):** true hardware-z-buffered (`depth_buffer: 24`) procedural 3D triangle mesh with a chamfered matte-obsidian PCB slab, brushed-aluminum USB-C shell with real recessed hollow port cavity + inner tongue, raised NeoPixel bezel + 3D glowing hemispherical dome, raised metallic BOOT/RST buttons, matte RP2040 silicon block, glowing RGB LED bar, 14 wraparound gold castellations covering top+edge+bottom, and extruded back-face SWD/BAT pads. Shaded with Blinn-Phong + rim + Fresnel GLSL, inertia drag-to-orbit, scroll zoom, `3D`/`Front`/`Back`/`Side` presets, clickable 3D pads/LEDs, and 360° perspective-projected labels that fade smoothly edge-on.
@@ -228,7 +228,7 @@ All GPIO are 3.3 V only. PWM is fixed at 1 kHz (`PWM_BASE + 0x14 * slice`, DIV 1
 
 Easy zero-budget aliases and shortcuts compiled straight to existing VM natives (keeping the 60 API function budget unchanged): `neo(r, g, b)`, `neooff()`, `rgb(r, g, b)`, `rgboff()`, `blinkled(n, on, off)`, `on(pin)`, `off(pin)`, `println`/`log`, `millis`/`ms`, `micros`/`us`, `reset`/`restart`, `pwm`, `adc`/`analog`, `mv`/`voltage`, `temp`/`celsius`, `len`/`size`, `append`/`add`, `int`/`trunc`, `float`/`num`, `str`/`string`, `clamp`/`limit`, `lerp`, `i2cinit`/`i2cwrite`/`i2cread`/`i2craw`/`i2cping`/`i2cscan`, `spiinit`/`spisend`, and `pixinit`/`pixset`/`pixshow`/`pixclear`/`pixbright`.
 
-Workbench v0.3.2 is a **100% pure-Rust native desktop application** (`eframe` + `egui` + `glow` OpenGL, zero HTML/CSS/JS/WebView) integrating all 8 examples, 4 Fogs (`Halo`, `Beacon`, `Npxlm`, `Thermo`), pinout, docs, snippets, and embedded TTF fonts offline with a subtle skeuomorphic Titanium & Obsidian UI, live error-gated **Flash & Run** (vector triangle → circling spinner), onboard RGB + NeoPixel **Lights** controls with gradient Hue/Sat/Light sliders, a **true solid-depth hardware-z-buffered OpenGL 3D XIAO RP2040** (`src/xiao3d.rs`), **live editor autocomplete with learned preference ranking** (`Smart`/`Easy`/`Classic`/`Funcs` + `~/.config/s6f0m/autocomplete.json`), **saved-only project reload**, a rate-limited **Pins** Input/Output deck (`0.00–3.30 V` output with mutual exclusion), and a **PIO1** 16-bit stereo **I2S** tone studio.
+Workbench v0.4.0 is a **100% pure-Rust native desktop application** (`eframe` + `egui` + `glow` OpenGL, zero HTML/CSS/JS/WebView) integrating all 8 examples, 4 Fogs (`Halo`, `Beacon`, `Npxlm`, `Thermo`), pinout, docs, snippets, and embedded TTF fonts offline with a subtle skeuomorphic Titanium & Obsidian UI, live error-gated **Flash & Run** (vector triangle → circling spinner), onboard RGB + NeoPixel **Lights** controls with gradient Hue/Sat/Light sliders, a **true solid-depth hardware-z-buffered OpenGL 3D XIAO RP2040** (`src/xiao3d.rs`), **live editor autocomplete with learned preference ranking** (`Smart`/`Easy`/`Classic`/`Funcs` + `~/.config/s6f0m/autocomplete.json`), **saved-only project reload**, a rate-limited **Pins** Input/Output deck (`0.00–3.30 V` output with mutual exclusion), and a **PIO1** 16-bit stereo **I2S** tone studio.
 
 USB CDC live protocol (`115200 8N1`):
 - `@s6 light rgb|neo R G B` · `@s6 run` · `@s6 info`

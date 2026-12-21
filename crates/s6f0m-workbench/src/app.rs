@@ -277,10 +277,10 @@ impl WorkbenchApp {
         let mut xiao3d = Xiao3dState::default();
         if let Ok(v) = std::env::var("S6F0M_VIEW") {
             match v.as_str() {
-                "front" => xiao3d.set_preset(BoardViewPreset::Front),
-                "back" => xiao3d.set_preset(BoardViewPreset::Back),
-                "side" => xiao3d.set_preset(BoardViewPreset::Side),
-                _ => xiao3d.set_preset(BoardViewPreset::Tilt),
+                "front" => xiao3d.snap_preset(BoardViewPreset::Front),
+                "back" => xiao3d.snap_preset(BoardViewPreset::Back),
+                "side" => xiao3d.snap_preset(BoardViewPreset::Side),
+                _ => xiao3d.snap_preset(BoardViewPreset::Tilt),
             }
         }
         let mut app = Self {
@@ -1367,8 +1367,10 @@ impl WorkbenchApp {
         }
         let now = Instant::now();
         self.toasts.retain(|t| t.expires > now);
-        if self.flashing || self.building || !self.toasts.is_empty() || self.light_send_dirty || has_in {
-            ctx.request_repaint_after(Duration::from_millis(60));
+        if self.flashing || self.building || !self.toasts.is_empty() || self.light_send_dirty || self.i2s.active || self.xiao3d.anim_preset {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if has_in || self.serial_on || self.has_cdc() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         } else {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
@@ -1415,7 +1417,7 @@ impl WorkbenchApp {
                     });
 
                     ui.add_space(6.0);
-                    // Connection badge
+                    // Connection badge with smooth pulsing live dot
                     let (conn_col, conn_txt) = if self.serial_on {
                         (ICE, format!("CDC · {}", self.serial_port))
                     } else if let Some(d) = self.boards.xiao.first() {
@@ -1427,19 +1429,26 @@ impl WorkbenchApp {
                     } else {
                         (MUTE, "No XIAO found".into())
                     };
+                    let conn_active = conn_col != MUTE;
+                    let pulse = if conn_active { (ctx.input(|i| i.time) as f32 * 2.8).sin() * 0.5 + 0.5 } else { 0.0 };
                     let conn_btn = ui.add(
-                        egui::Button::new(RichText::new(format!("●  {conn_txt}")).font(egui::FontId::monospace(10.5)).color(if conn_col == MUTE { DIM } else { conn_col }))
-                            .fill(Color32::from_rgb(8, 10, 14))
-                            .stroke(Stroke::new(1.0_f32, if conn_col == MUTE { LINE_HI } else { conn_col.linear_multiply(0.5) }))
+                        egui::Button::new(RichText::new(format!("    {conn_txt}")).font(egui::FontId::monospace(10.2)).color(if conn_active { conn_col } else { DIM }))
+                            .fill(Color32::from_rgb(7, 9, 13))
+                            .stroke(Stroke::new(1.0_f32, if conn_active { conn_col.linear_multiply(0.38 + 0.16 * pulse) } else { LINE_HI }))
                             .rounding(Rounding::same(99.0))
                             .min_size(Vec2::new(0.0, 26.0)),
                     );
+                    let cdot = conn_btn.rect.left_center() + Vec2::new(12.0, 0.0);
+                    if conn_active {
+                        ui.painter().circle_filled(cdot, 5.2 + 1.8 * pulse, conn_col.linear_multiply(0.28 + 0.18 * pulse));
+                    }
+                    ui.painter().circle_filled(cdot, 3.0, conn_col);
                     if conn_btn.clicked() {
                         self.spawn_board_scan();
                         self.modal = Some(Modal::Boards);
                     }
 
-                    // Center machined transport bar
+                    // Right utility cluster (transport bar sits centered across header below!)
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let menu_btn = ui.add(egui::Button::new(RichText::new("    Miles").size(11.5)).min_size(Vec2::new(68.0, 29.0)));
                         menu_btn_rect = menu_btn.rect;
@@ -1455,74 +1464,98 @@ impl WorkbenchApp {
                         if ui.add(egui::Button::new("Σ").min_size(Vec2::new(29.0, 29.0))).on_hover_text("Functions & Easy Words").clicked() {
                             self.modal = Some(Modal::Functions { search: String::new(), cat: "Easy".into() });
                         }
-
-                        ui.add_space(6.0);
-                        Frame::none()
-                            .fill(Color32::from_rgb(7, 9, 12))
-                            .stroke(Stroke::new(1.0_f32, LINE_HI))
-                            .rounding(Rounding::same(9.0))
-                            .inner_margin(Margin::symmetric(4.0, 3.0))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    // Serial toggle
-                                    let ser_lbl = if self.serial_on { "Disconnect" } else { "Serial" };
-                                    let ser_fill = if self.serial_on { Color32::from_rgb(20, 42, 68) } else { PANEL2 };
-                                    if ui.add(egui::Button::new(RichText::new(ser_lbl).font(egui::FontId::monospace(10.8)).color(if self.serial_on { ICE } else { TEXT })).fill(ser_fill).min_size(Vec2::new(56.0, 26.0))).clicked() {
-                                        self.toggle_quick_serial();
-                                    }
-                                    // UF2 build button with spinner
-                                    let b_lbl = if self.building { "Building…" } else { "UF2" };
-                                    let b_resp = ui.add_enabled(!self.building, egui::Button::new(RichText::new(b_lbl).font(egui::FontId::monospace(10.8))).min_size(Vec2::new(52.0, 26.0)));
-                                    if self.building {
-                                        draw_spinner(ui.painter(), b_resp.rect.left_center() + Vec2::new(10.0, 0.0), 5.5, ICE);
-                                    }
-                                    if b_resp.clicked() {
-                                        self.do_build();
-                                    }
-                                    // Simulate
-                                    if ui.add(egui::Button::new(RichText::new("Simulate").size(11.2)).min_size(Vec2::new(66.0, 26.0))).on_hover_text("Ctrl+Enter / F5").clicked() {
-                                        self.run_sim(true);
-                                    }
-                                    // Error-gated Flash & Run button with crisp vector triangle -> circling spinner!
-                                    let n_err = self.error_count();
-                                    let blocked = !self.flashing && n_err > 0;
-                                    let (f_fill, f_stroke, f_fg, f_txt) = if self.flashing {
-                                        (Color32::from_rgb(22, 46, 78), ICE, Color32::from_rgb(224, 242, 254), "     Flashing…".to_string())
-                                    } else if blocked {
-                                        (Color32::from_rgb(56, 23, 27), CORAL, Color32::from_rgb(254, 202, 202), if n_err == 1 { "     Fix error".into() } else { format!("     Fix {n_err} errors") })
-                                    } else {
-                                        (Color32::from_rgb(226, 234, 246), Color32::WHITE, Color32::from_rgb(8, 9, 12), "     Flash & Run".into())
-                                    };
-                                    let f_resp = ui.add_enabled(
-                                        !self.flashing && !blocked,
-                                        egui::Button::new(RichText::new(f_txt).font(theme::mono_bold(11.0)).color(f_fg))
-                                            .fill(f_fill)
-                                            .stroke(Stroke::new(1.0_f32, f_stroke))
-                                            .rounding(Rounding::same(6.0))
-                                            .min_size(Vec2::new(118.0, 26.0)),
-                                    );
-                                    let ic_pos = f_resp.rect.left_center() + Vec2::new(14.0, 0.0);
-                                    if self.flashing {
-                                        draw_spinner(ui.painter(), ic_pos, 5.8, Color32::from_rgb(191, 219, 254));
-                                    } else if blocked {
-                                        draw_error_x_icon(ui.painter(), ic_pos, 4.8, CORAL);
-                                    } else {
-                                        draw_play_tri_icon(ui.painter(), ic_pos, 5.2, Color32::from_rgb(8, 9, 12));
-                                    }
-                                    if f_resp.clicked() {
-                                        self.do_flash();
-                                    }
-                                });
-                            });
-
-                        let exp_btn = ui.add(egui::Button::new("").min_size(Vec2::new(29.0, 28.0))).on_hover_text("Toggle Explorer (Ctrl+E)");
-                        draw_explorer_icon(ui.painter(), exp_btn.rect.center(), if self.show_explorer { ICE } else { DIM });
-                        if exp_btn.clicked() {
-                            self.show_explorer = !self.show_explorer;
-                        }
                     });
                 });
+
+                // Iconic centered machined transport bar (like classic v0.2.3/v0.2.4!)
+                let min_cx = 408.0_f32;
+                let max_cx = (ctx.screen_rect().right() - 340.0).max(min_cx);
+                let bar_center = Pos2::new(ctx.screen_rect().center().x.clamp(min_cx, max_cx), 27.0);
+                egui::Area::new(Id::new("topbar_center_transport"))
+                    .order(egui::Order::Middle)
+                    .pivot(Align2::CENTER_CENTER)
+                    .fixed_pos(bar_center)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let exp_btn = ui.add(egui::Button::new("").fill(Color32::from_rgb(10, 13, 19)).stroke(Stroke::new(1.0_f32, LINE)).min_size(Vec2::new(29.0, 29.0))).on_hover_text("Toggle Explorer (Ctrl+E)");
+                            draw_explorer_icon(ui.painter(), exp_btn.rect.center(), if self.show_explorer { ICE } else { DIM });
+                            if exp_btn.clicked() {
+                                self.show_explorer = !self.show_explorer;
+                            }
+
+                            Frame::none()
+                                .fill(Color32::from_rgb(6, 8, 12))
+                                .stroke(Stroke::new(1.0_f32, LINE_HI))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(Margin::symmetric(5.0, 3.5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        // Error-gated Flash & Run button with soft glow + vector triangle -> spinner
+                                        let n_err = self.error_count();
+                                        let blocked = !self.flashing && n_err > 0;
+                                        let (f_fill, f_stroke, f_fg, f_txt) = if self.flashing {
+                                            (Color32::from_rgb(22, 46, 78), ICE, Color32::from_rgb(224, 242, 254), "     Flashing…".to_string())
+                                        } else if blocked {
+                                            (Color32::from_rgb(56, 23, 27), CORAL, Color32::from_rgb(254, 202, 202), if n_err == 1 { "     Fix error".into() } else { format!("     Fix {n_err} errors") })
+                                        } else {
+                                            (Color32::from_rgb(232, 239, 250), Color32::WHITE, Color32::from_rgb(7, 9, 13), "     Flash & Run".into())
+                                        };
+                                        let f_resp = ui.add_enabled(
+                                            !self.flashing && !blocked,
+                                            egui::Button::new(RichText::new(f_txt).font(theme::mono_bold(11.0)).color(f_fg))
+                                                .fill(f_fill)
+                                                .stroke(Stroke::new(1.0_f32, f_stroke))
+                                                .rounding(Rounding::same(6.5))
+                                                .min_size(Vec2::new(120.0, 27.0)),
+                                        );
+                                        if !self.flashing && !blocked {
+                                            ui.painter().rect_stroke(f_resp.rect.expand(1.5), Rounding::same(8.0), Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(186, 220, 255, 42)));
+                                        }
+                                        let ic_pos = f_resp.rect.left_center() + Vec2::new(14.0, 0.0);
+                                        if self.flashing {
+                                            draw_spinner(ui.painter(), ic_pos, 5.8, Color32::from_rgb(191, 219, 254));
+                                        } else if blocked {
+                                            draw_error_x_icon(ui.painter(), ic_pos, 4.8, CORAL);
+                                        } else {
+                                            draw_play_tri_icon(ui.painter(), ic_pos, 5.2, Color32::from_rgb(7, 9, 13));
+                                        }
+                                        if f_resp.clicked() {
+                                            self.do_flash();
+                                        }
+
+                                        // Simulate with cube/play-box vector icon
+                                        let sim_resp = ui.add(egui::Button::new(RichText::new("    Simulate").size(11.0).color(TEXT)).fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE_HI)).rounding(Rounding::same(6.0)).min_size(Vec2::new(82.0, 27.0))).on_hover_text("Ctrl+Enter / F5");
+                                        draw_sim_icon(ui.painter(), sim_resp.rect.left_center() + Vec2::new(13.0, 0.0), DIM);
+                                        if sim_resp.clicked() {
+                                            self.run_sim(true);
+                                        }
+                                        // UF2 build button with chip/download vector icon -> spinner
+                                        let b_lbl = if self.building { "    Building…" } else { "    UF2" };
+                                        let b_resp = ui.add_enabled(!self.building, egui::Button::new(RichText::new(b_lbl).font(egui::FontId::monospace(10.6)).color(TEXT)).fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(6.0)).min_size(Vec2::new(62.0, 27.0)));
+                                        let b_ic = b_resp.rect.left_center() + Vec2::new(13.0, 0.0);
+                                        if self.building {
+                                            draw_spinner(ui.painter(), b_ic, 5.2, ICE);
+                                        } else {
+                                            draw_chip_icon(ui.painter(), b_ic, DIM);
+                                        }
+                                        if b_resp.clicked() {
+                                            self.do_build();
+                                        }
+                                        // Serial toggle with pulse waveform vector icon
+                                        let ser_lbl = if self.serial_on { "    Disconnect" } else { "    Serial" };
+                                        let ser_fill = if self.serial_on { Color32::from_rgb(20, 42, 68) } else { PANEL2 };
+                                        let ser_col = if self.serial_on { ICE } else { TEXT };
+                                        let ser_resp = ui.add(egui::Button::new(RichText::new(ser_lbl).font(egui::FontId::monospace(10.6)).color(ser_col)).fill(ser_fill).stroke(Stroke::new(1.0_f32, if self.serial_on { ICE.linear_multiply(0.55) } else { LINE })).rounding(Rounding::same(6.0)).min_size(Vec2::new(72.0, 27.0)));
+                                        draw_pulse_icon(ui.painter(), ser_resp.rect.left_center() + Vec2::new(13.0, 0.0), if self.serial_on { ICE } else { DIM });
+                                        if ser_resp.clicked() {
+                                            self.toggle_quick_serial();
+                                        }
+                                    });
+                                });
+                        });
+                    });
 
                 // Miles dropdown popup anchored top-right
                         if self.show_miles {
@@ -1811,13 +1844,18 @@ impl WorkbenchApp {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        let (bar_r, _) = ui.allocate_exact_size(Vec2::new(3.0, 12.0), Sense::hover());
-                                        ui.painter().rect_filled(bar_r, Rounding::same(2.0), if active { ICE } else { tag_col.linear_multiply(0.55) });
+                                        let (bar_r, _) = ui.allocate_exact_size(Vec2::new(2.5, 11.0), Sense::hover());
+                                        ui.painter().rect_filled(bar_r, Rounding::same(2.0), if active { ICE } else { tag_col.linear_multiply(0.32) });
                                         ui.label(RichText::new(ex.file).font(egui::FontId::monospace(10.8)).color(if active { Color32::WHITE } else { DIM }));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            Frame::none().fill(tag_col.linear_multiply(0.14)).rounding(Rounding::same(4.0)).inner_margin(Margin::symmetric(4.0, 1.0)).show(ui, |ui| {
-                                                ui.label(RichText::new(ex.tag).font(theme::mono_bold(7.8)).color(tag_col));
-                                            });
+                                            Frame::none()
+                                                .fill(Color32::from_rgb(13, 17, 24))
+                                                .stroke(Stroke::new(0.8_f32, LINE_HI))
+                                                .rounding(Rounding::same(4.0))
+                                                .inner_margin(Margin::symmetric(5.0, 1.0))
+                                                .show(ui, |ui| {
+                                                    ui.label(RichText::new(ex.tag).font(theme::mono_bold(7.6)).color(tag_col.linear_multiply(0.85)));
+                                                });
                                         });
                                     });
                                 })
@@ -2015,36 +2053,39 @@ impl WorkbenchApp {
                     });
                 });
 
-                // Inspector tabs bar
+                // Inspector tabs bar with silky animated sliding ice underline!
                 Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(6.0, 2.0)).show(ui, |ui| {
+                    let mut tab_rects = Vec::with_capacity(6);
+                    let mut act_idx = 0usize;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        for (tab, lbl) in [
+                        for (idx, (tab, lbl)) in [
                             (RightTab::Lights, "Lights"),
                             (RightTab::Pins, "Pins"),
                             (RightTab::I2s, "I2S"),
                             (RightTab::Memory, "Memory"),
                             (RightTab::Stats, "Stats"),
                             (RightTab::Sim, "Sim I/O"),
-                        ] {
+                        ].into_iter().enumerate() {
                             let act = self.right_tab == tab;
+                            if act { act_idx = idx; }
                             let btn = ui.add(
-                                egui::Button::new(RichText::new(lbl).font(egui::FontId::proportional(11.2)).color(if act { ICE } else { DIM }))
+                                egui::Button::new(RichText::new(lbl).font(egui::FontId::proportional(11.2)).color(if act { Color32::WHITE } else { DIM }))
                                     .fill(if act { Color32::from_rgb(20, 26, 36) } else { Color32::TRANSPARENT })
                                     .stroke(Stroke::NONE)
                                     .min_size(Vec2::new(56.0, 26.0)),
                             );
-                            if act {
-                                ui.painter().line_segment(
-                                    [Pos2::new(btn.rect.left() + 6.0, btn.rect.bottom()), Pos2::new(btn.rect.right() - 6.0, btn.rect.bottom())],
-                                    Stroke::new(2.0_f32, ICE),
-                                );
-                            }
+                            tab_rects.push(btn.rect);
                             if btn.clicked() {
                                 self.right_tab = tab;
                             }
                         }
                     });
+                    let target_r = tab_rects[act_idx];
+                    let anim_x = ctx.animate_value_with_time(Id::new("tab_ul_x"), target_r.left() + 6.0, 0.16);
+                    let anim_w = ctx.animate_value_with_time(Id::new("tab_ul_w"), (target_r.width() - 12.0).max(16.0), 0.16);
+                    let y = target_r.bottom();
+                    ui.painter().line_segment([Pos2::new(anim_x, y), Pos2::new(anim_x + anim_w, y)], Stroke::new(2.2_f32, ICE));
                 });
 
                 ScrollArea::vertical().id_salt("inspector_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -2071,25 +2112,37 @@ impl WorkbenchApp {
                 let rgb_on = (rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) > 5;
                 let neo_on = (neo[0] as u16 + neo[1] as u16 + neo[2] as u16) > 5;
                 let b1 = cols[0].add(
-                    egui::Button::new(RichText::new("   Onboard RGB").font(egui::FontId::monospace(10.8)).color(if !self.light_target_neo { TEXT } else { DIM }))
+                    egui::Button::new("")
                         .fill(if !self.light_target_neo { PANEL3 } else { Color32::TRANSPARENT })
                         .stroke(Stroke::new(1.0_f32, if !self.light_target_neo { LINE_HI } else { Color32::TRANSPARENT }))
                         .min_size(Vec2::new(cols[0].available_width(), 27.0)),
                 );
-                let d1 = b1.rect.left_center() + Vec2::new(18.0, 0.0);
+                let l1_txt = "Onboard RGB";
+                let l1_col = if !self.light_target_neo { TEXT } else { DIM };
+                let l1_font = egui::FontId::monospace(10.6);
+                let l1_gal = cols[0].painter().layout_no_wrap(l1_txt.into(), l1_font.clone(), l1_col);
+                let l1_tot = 12.0 + l1_gal.size().x;
+                let d1 = Pos2::new(b1.rect.center().x - l1_tot * 0.5 + 4.0, b1.rect.center().y);
                 if rgb_on { cols[0].painter().circle_filled(d1, 6.0, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 70)); }
-                cols[0].painter().circle_filled(d1, 3.8, if rgb_on { Color32::from_rgb(rgb[0], rgb[1], rgb[2]) } else { Color32::from_rgb(44, 52, 66) });
+                cols[0].painter().circle_filled(d1, 3.6, if rgb_on { Color32::from_rgb(rgb[0], rgb[1], rgb[2]) } else { Color32::from_rgb(44, 52, 66) });
+                cols[0].painter().text(Pos2::new(d1.x + 8.5, b1.rect.center().y), Align2::LEFT_CENTER, l1_txt, l1_font, l1_col);
                 if b1.clicked() { self.light_target_neo = false; self.light_override = false; self.sync_hsv_from_current(); }
 
                 let b2 = cols[1].add(
-                    egui::Button::new(RichText::new("   Onboard NeoPixel").font(egui::FontId::monospace(10.8)).color(if self.light_target_neo { TEXT } else { DIM }))
+                    egui::Button::new("")
                         .fill(if self.light_target_neo { PANEL3 } else { Color32::TRANSPARENT })
                         .stroke(Stroke::new(1.0_f32, if self.light_target_neo { LINE_HI } else { Color32::TRANSPARENT }))
                         .min_size(Vec2::new(cols[1].available_width(), 27.0)),
                 );
-                let d2 = b2.rect.left_center() + Vec2::new(14.0, 0.0);
+                let l2_txt = "Onboard NeoPixel";
+                let l2_col = if self.light_target_neo { TEXT } else { DIM };
+                let l2_font = egui::FontId::monospace(10.6);
+                let l2_gal = cols[1].painter().layout_no_wrap(l2_txt.into(), l2_font.clone(), l2_col);
+                let l2_tot = 12.0 + l2_gal.size().x;
+                let d2 = Pos2::new(b2.rect.center().x - l2_tot * 0.5 + 4.0, b2.rect.center().y);
                 if neo_on { cols[1].painter().circle_filled(d2, 6.0, Color32::from_rgba_unmultiplied(neo[0], neo[1], neo[2], 70)); }
-                cols[1].painter().circle_filled(d2, 3.8, if neo_on { Color32::from_rgb(neo[0], neo[1], neo[2]) } else { Color32::from_rgb(44, 52, 66) });
+                cols[1].painter().circle_filled(d2, 3.6, if neo_on { Color32::from_rgb(neo[0], neo[1], neo[2]) } else { Color32::from_rgb(44, 52, 66) });
+                cols[1].painter().text(Pos2::new(d2.x + 8.5, b2.rect.center().y), Align2::LEFT_CENTER, l2_txt, l2_font, l2_col);
                 if b2.clicked() { self.light_target_neo = true; self.light_override = false; self.sync_hsv_from_current(); }
             });
         });
@@ -2379,19 +2432,24 @@ impl WorkbenchApp {
             let x = wr.left() + wr.width() * (k as f32 / 6.0);
             wp.line_segment([Pos2::new(x, wr.top() + 3.0), Pos2::new(x, wr.bottom() - 3.0)], Stroke::new(0.7_f32, Color32::from_rgba_unmultiplied(147, 197, 253, 18)));
         }
-        wp.line_segment([Pos2::new(wr.left() + 4.0, wr.center().y), Pos2::new(wr.right() - 4.0, wr.center().y)], Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(147, 197, 253, 30)));
+        for fy in [0.22_f32, 0.78] {
+            let y = wr.top() + wr.height() * fy;
+            wp.line_segment([Pos2::new(wr.left() + 4.0, y), Pos2::new(wr.right() - 4.0, y)], Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(147, 197, 253, 12)));
+        }
+        wp.line_segment([Pos2::new(wr.left() + 4.0, wr.center().y), Pos2::new(wr.right() - 4.0, wr.center().y)], Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(147, 197, 253, 34)));
         wp.rect_stroke(wr, Rounding::same(7.0), Stroke::new(1.0_f32, LINE));
         let cycles = (self.i2s.freq as f32 / 220.0).clamp(1.5, 6.0);
-        let pts: Vec<Pos2> = (0..=80)
+        let phase = if self.i2s.active { ui.input(|i| i.time) as f32 * 3.8 } else { 0.0 };
+        let pts: Vec<Pos2> = (0..=96)
             .map(|i| {
-                let t = (i as f32 / 80.0) * cycles;
+                let t = (i as f32 / 96.0) * cycles + phase;
                 let f = t - t.floor();
                 let y = match self.i2s.wave {
                     "square" => if f < 0.5 { -1.0 } else { 1.0 },
                     "saw" => 2.0 * f - 1.0,
                     _ => (t * std::f32::consts::TAU).sin(),
                 };
-                Pos2::new(wr.left() + (i as f32 / 80.0) * wr.width(), wr.center().y - y * wr.height() * 0.36)
+                Pos2::new(wr.left() + (i as f32 / 96.0) * wr.width(), wr.center().y - y * wr.height() * 0.36)
             })
             .collect();
         let wcol = if self.i2s.active { VIOLET } else { Color32::from_rgb(104, 122, 148) };
@@ -3218,20 +3276,27 @@ impl WorkbenchApp {
         }
         let mut y = 58.0;
         let right = ctx.screen_rect().right() - 16.0;
+        let now = Instant::now();
         for (idx, t) in self.toasts.iter().enumerate() {
+            let rem = t.expires.saturating_duration_since(now).as_secs_f32();
+            let fade_out = (rem / 0.25).clamp(0.0, 1.0);
+            let slide = ctx.animate_value_with_time(Id::new(("toast_s", idx, t.text.len())), 0.0, 0.18);
+            let _ = slide;
+            let x_off = (1.0 - fade_out) * 18.0;
+            let alpha = (245.0 * fade_out) as u8;
             let (border, fg) = match t.kind {
-                LogKind::Ok => (Color32::from_rgb(45, 97, 67), SAGE),
-                LogKind::Err => (Color32::from_rgb(122, 52, 59), CORAL),
-                LogKind::Warn => (Color32::from_rgb(92, 75, 50), AMBER),
-                _ => (LINE_HI, TEXT),
+                LogKind::Ok => (Color32::from_rgba_unmultiplied(45, 97, 67, alpha), Color32::from_rgba_unmultiplied(SAGE.r(), SAGE.g(), SAGE.b(), alpha)),
+                LogKind::Err => (Color32::from_rgba_unmultiplied(122, 52, 59, alpha), Color32::from_rgba_unmultiplied(CORAL.r(), CORAL.g(), CORAL.b(), alpha)),
+                LogKind::Warn => (Color32::from_rgba_unmultiplied(92, 75, 50, alpha), Color32::from_rgba_unmultiplied(AMBER.r(), AMBER.g(), AMBER.b(), alpha)),
+                _ => (Color32::from_rgba_unmultiplied(LINE_HI.r(), LINE_HI.g(), LINE_HI.b(), alpha), Color32::from_rgba_unmultiplied(TEXT.r(), TEXT.g(), TEXT.b(), alpha)),
             };
             egui::Area::new(Id::new(("toast", idx)))
                 .order(egui::Order::Tooltip)
                 .pivot(Align2::RIGHT_TOP)
-                .fixed_pos(Pos2::new(right, y))
+                .fixed_pos(Pos2::new(right + x_off, y))
                 .show(ctx, |ui| {
                     Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(18, 22, 30, 245))
+                        .fill(Color32::from_rgba_unmultiplied(14, 18, 25, alpha))
                         .stroke(Stroke::new(1.0_f32, border))
                         .rounding(Rounding::same(8.0))
                         .inner_margin(Margin::symmetric(12.0, 7.0))
@@ -3339,6 +3404,41 @@ fn draw_error_x_icon(painter: &egui::Painter, c: Pos2, r: f32, col: Color32) {
     let s = Stroke::new(1.8_f32, col);
     painter.line_segment([c + Vec2::new(-r, -r), c + Vec2::new(r, r)], s);
     painter.line_segment([c + Vec2::new(-r, r), c + Vec2::new(r, -r)], s);
+}
+
+fn draw_sim_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let r = Rect::from_center_size(c, Vec2::new(11.0, 10.0));
+    painter.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.2_f32, col));
+    let pts = vec![
+        Pos2::new(c.x - 1.7, c.y - 2.6),
+        Pos2::new(c.x + 2.8, c.y),
+        Pos2::new(c.x - 1.7, c.y + 2.6),
+    ];
+    painter.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+}
+
+fn draw_chip_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.15_f32, col);
+    let r = Rect::from_center_size(c, Vec2::new(7.4, 7.4));
+    painter.rect_stroke(r, Rounding::same(1.3), s);
+    for d in [-2.0_f32, 2.0] {
+        painter.line_segment([Pos2::new(r.left() - 2.0, c.y + d), Pos2::new(r.left(), c.y + d)], s);
+        painter.line_segment([Pos2::new(r.right(), c.y + d), Pos2::new(r.right() + 2.0, c.y + d)], s);
+        painter.line_segment([Pos2::new(c.x + d, r.top() - 2.0), Pos2::new(c.x + d, r.top())], s);
+        painter.line_segment([Pos2::new(c.x + d, r.bottom()), Pos2::new(c.x + d, r.bottom() + 2.0)], s);
+    }
+}
+
+fn draw_pulse_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let pts = vec![
+        Pos2::new(c.x - 5.5, c.y),
+        Pos2::new(c.x - 2.8, c.y),
+        Pos2::new(c.x - 1.2, c.y - 4.0),
+        Pos2::new(c.x + 1.0, c.y + 4.0),
+        Pos2::new(c.x + 2.6, c.y),
+        Pos2::new(c.x + 5.5, c.y),
+    ];
+    painter.add(egui::Shape::line(pts, Stroke::new(1.25_f32, col)));
 }
 
 fn draw_hamburger_icon(painter: &egui::Painter, c: Pos2, col: Color32) {

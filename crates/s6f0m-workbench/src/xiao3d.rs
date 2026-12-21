@@ -36,14 +36,21 @@ pub enum PadPillKind {
 
 pub struct Xiao3dState {
     pub view: BoardViewPreset,
-    pub rx: f32, // pitch degrees
-    pub ry: f32, // yaw degrees
+    pub rx: f32, // current pitch degrees
+    pub ry: f32, // current yaw degrees
     pub zoom: f32,
+    pub target_rx: f32,
+    pub target_ry: f32,
+    pub target_zoom: f32,
+    pub anim_preset: bool,
     pub vel_x: f32,
     pub vel_y: f32,
     pub dragging: bool,
     pub last_drag_pos: Option<Pos2>,
     pub drag_moved: f32,
+    pub cur_neo: [f32; 3],
+    pub cur_rgb: [f32; 3],
+    last_tick: Option<f64>,
     gpu: Arc<Mutex<Option<GpuRenderer>>>,
 }
 
@@ -51,62 +58,133 @@ impl Default for Xiao3dState {
     fn default() -> Self {
         Self {
             view: BoardViewPreset::Tilt,
-            rx: 22.0,
+            rx: 20.0,
             ry: -28.0,
-            zoom: 1.0,
+            zoom: 1.04,
+            target_rx: 20.0,
+            target_ry: -28.0,
+            target_zoom: 1.04,
+            anim_preset: false,
             vel_x: 0.0,
             vel_y: 0.0,
             dragging: false,
             last_drag_pos: None,
             drag_moved: 0.0,
+            cur_neo: [0.0, 0.0, 0.0],
+            cur_rgb: [0.0, 0.0, 0.0],
+            last_tick: None,
             gpu: Arc::new(Mutex::new(None)),
         }
     }
 }
 
 impl Xiao3dState {
+    fn preset_angles(preset: BoardViewPreset) -> (f32, f32, f32) {
+        match preset {
+            BoardViewPreset::Tilt => (20.0, -28.0, 1.04),
+            BoardViewPreset::Front => (0.0, 0.0, 1.04),
+            BoardViewPreset::Back => (0.0, 180.0, 1.04),
+            BoardViewPreset::Side => (6.0, -84.0, 1.08),
+        }
+    }
+
     pub fn set_preset(&mut self, preset: BoardViewPreset) {
         self.view = preset;
         self.vel_x = 0.0;
         self.vel_y = 0.0;
-        match preset {
-            BoardViewPreset::Tilt => {
-                self.rx = 22.0;
-                self.ry = -28.0;
-                self.zoom = 1.0;
-            }
-            BoardViewPreset::Front => {
-                self.rx = 0.0;
-                self.ry = 0.0;
-                self.zoom = 1.0;
-            }
-            BoardViewPreset::Back => {
-                self.rx = 0.0;
-                self.ry = 180.0;
-                self.zoom = 1.0;
-            }
-            BoardViewPreset::Side => {
-                self.rx = 6.0;
-                self.ry = -84.0;
-                self.zoom = 1.04;
-            }
-        }
+        let (rx, ry, z) = Self::preset_angles(preset);
+        self.target_rx = rx;
+        // Shortest angular yaw path (keeps 3D spins feeling natural!)
+        let mut dy = (ry - self.ry) % 360.0;
+        if dy > 180.0 { dy -= 360.0; }
+        if dy < -180.0 { dy += 360.0; }
+        self.target_ry = self.ry + dy;
+        self.target_zoom = z;
+        self.anim_preset = true;
+    }
+
+    pub fn snap_preset(&mut self, preset: BoardViewPreset) {
+        self.view = preset;
+        let (rx, ry, z) = Self::preset_angles(preset);
+        self.rx = rx;
+        self.ry = ry;
+        self.zoom = z;
+        self.target_rx = rx;
+        self.target_ry = ry;
+        self.target_zoom = z;
+        self.anim_preset = false;
+        self.vel_x = 0.0;
+        self.vel_y = 0.0;
     }
 
     pub fn tick_inertia(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let dt = self.last_tick.map(|prev| (now - prev) as f32).unwrap_or(0.016).clamp(0.001, 0.05);
+        self.last_tick = Some(now);
+
         if self.dragging {
+            self.anim_preset = false;
             return;
         }
-        if self.vel_x.abs() > 0.04 || self.vel_y.abs() > 0.04 {
+        let mut moving = false;
+        if self.anim_preset {
+            let k = 1.0 - (-10.5 * dt).exp();
+            self.rx += (self.target_rx - self.rx) * k;
+            self.ry += (self.target_ry - self.ry) * k;
+            self.zoom += (self.target_zoom - self.zoom) * k;
+            if (self.target_rx - self.rx).abs() < 0.08
+                && (self.target_ry - self.ry).abs() < 0.08
+                && (self.target_zoom - self.zoom).abs() < 0.002
+            {
+                self.rx = self.target_rx;
+                self.ry = self.target_ry;
+                self.zoom = self.target_zoom;
+                self.anim_preset = false;
+            } else {
+                moving = true;
+            }
+        } else if self.vel_x.abs() > 0.04 || self.vel_y.abs() > 0.04 {
             self.ry += self.vel_y;
             self.rx = (self.rx + self.vel_x).clamp(-78.0, 78.0);
-            self.vel_x *= 0.89;
-            self.vel_y *= 0.89;
-            ctx.request_repaint();
+            let damp = 0.89_f32.powf(dt * 60.0);
+            self.vel_x *= damp;
+            self.vel_y *= damp;
+            moving = true;
         } else {
             self.vel_x = 0.0;
             self.vel_y = 0.0;
         }
+        if moving {
+            ctx.request_repaint();
+        }
+    }
+
+    fn step_led_smooth(&mut self, ctx: &egui::Context, neo: [u8; 3], rgb: [u8; 3]) -> ([u8; 3], [u8; 3]) {
+        let mut dirty = false;
+        let k = 0.22_f32;
+        for i in 0..3 {
+            let tn = neo[i] as f32;
+            let tr = rgb[i] as f32;
+            if (tn - self.cur_neo[i]).abs() > 0.6 {
+                self.cur_neo[i] += (tn - self.cur_neo[i]) * k;
+                dirty = true;
+            } else {
+                self.cur_neo[i] = tn;
+            }
+            if (tr - self.cur_rgb[i]).abs() > 0.6 {
+                self.cur_rgb[i] += (tr - self.cur_rgb[i]) * k;
+                dirty = true;
+            } else {
+                self.cur_rgb[i] = tr;
+            }
+        }
+        if dirty {
+            ctx.request_repaint();
+        }
+        (
+            [self.cur_neo[0].round() as u8, self.cur_neo[1].round() as u8, self.cur_neo[2].round() as u8],
+            [self.cur_rgb[0].round() as u8, self.cur_rgb[1].round() as u8, self.cur_rgb[2].round() as u8],
+        )
     }
 
     pub fn destroy_gl(&self, gl: &glow::Context) {
@@ -209,8 +287,8 @@ fn model_view_proj(aspect: f32, rx_deg: f32, ry_deg: f32, zoom: f32) -> (Mat4, M
     let rx = rx_deg.to_radians();
     let ry = ry_deg.to_radians();
     let model = mat4_mul(mat4_rotate_x(rx), mat4_rotate_y(ry));
-    let dist = 5.05 / zoom.clamp(0.68, 1.85);
-    let view = mat4_translate(0.0, -0.06, -dist);
+    let dist = 5.38 / zoom.clamp(0.68, 1.85);
+    let view = mat4_translate(0.0, 0.03, -dist);
     let mv = mat4_mul(view, model);
     let proj = mat4_perspective(31.0_f32.to_radians(), aspect, 0.4, 25.0);
     (model, mat4_mul(proj, mv))
@@ -427,7 +505,7 @@ impl MeshBuilder {
 // Shared exact board dimensions (world units, exaggerated Z for unmistakable solid depth!).
 const PCB_W: f32 = 1.76;
 const PCB_H: f32 = 2.08;
-const PCB_HALF_D: f32 = 0.135; // Total PCB thickness = 0.27 (very substantial solid machined slab!)
+const PCB_HALF_D: f32 = 0.125; // Total PCB thickness = 0.25 (solid machined slab!)
 
 fn pad_y(idx: usize) -> f32 {
     // 7 pads centered vertically below the USB-C overhang
@@ -436,113 +514,155 @@ fn pad_y(idx: usize) -> f32 {
 
 pub fn build_static_xiao_mesh() -> Vec<f32> {
     let mut m = MeshBuilder::new();
-    let pcb_top = [0.062, 0.074, 0.098];
-    let pcb_edge = [0.118, 0.142, 0.180];
+    let pcb_top = [0.028, 0.036, 0.050];
+    let pcb_edge = [0.095, 0.118, 0.155];
+    let trace_col = [0.064, 0.125, 0.175];
+    let trace_gold = [0.36, 0.30, 0.18];
     let alu_top = [0.76, 0.80, 0.86];
-    let alu_side = [0.49, 0.54, 0.62];
-    let alu_trim = [0.88, 0.91, 0.95];
-    let cavity_dark = [0.025, 0.03, 0.04];
-    let die_top = [0.095, 0.108, 0.132];
-    let die_side = [0.045, 0.052, 0.068];
-    let gold = [0.89, 0.72, 0.34];
-    let gold_side = [0.68, 0.52, 0.21];
-    let btn_body = [0.17, 0.20, 0.25];
-    let btn_cap = [0.84, 0.88, 0.93];
+    let alu_side = [0.36, 0.41, 0.50];
+    let alu_trim = [0.92, 0.95, 1.0];
+    let cavity_dark = [0.014, 0.018, 0.026];
+    let die_top = [0.045, 0.052, 0.066];
+    let die_side = [0.022, 0.027, 0.036];
+    let silver = [0.84, 0.87, 0.92];
+    let gold = [0.94, 0.76, 0.34];
+    let gold_side = [0.68, 0.50, 0.18];
+    let btn_body = [0.14, 0.17, 0.22];
+    let btn_cap = [0.86, 0.90, 0.95];
+    let smd_body = [0.30, 0.21, 0.14];
 
-    // 1. Thick chamfered matte-obsidian PCB slab (-0.135 .. +0.135)
-    m.add_rounded_slab(PCB_W, PCB_H, 0.11, -PCB_HALF_D, PCB_HALF_D, pcb_top, pcb_edge, 0.18);
+    // 1. Thick satin-obsidian chamfered PCB slab (-0.125 .. +0.125)
+    m.add_rounded_slab(PCB_W, PCB_H, 0.12, -PCB_HALF_D, PCB_HALF_D, pcb_top, pcb_edge, 0.18);
 
-    // 2. Proportionate extruded brushed-aluminum USB-C shell overhanging +Y edge (+0.135 .. +0.425) with REAL hollow cavity!
+    // 1b. Delicate hairline 3D PCB trace network radiating from RP2040 out to pads & ICs
+    let tz0 = PCB_HALF_D;
+    let tz1 = PCB_HALF_D + 0.004;
+    for i in 0..7 {
+        let py = pad_y(i);
+        m.add_box_clean(-0.62, py, tz0, tz1, 0.36, 0.011, trace_col, trace_col, 0.45, 0.0);
+        m.add_box_clean(0.62, py, tz0, tz1, 0.36, 0.011, trace_col, trace_col, 0.45, 0.0);
+        if i == 0 || i == 2 || i == 5 {
+            m.add_cylinder(-0.44, py, tz0, tz1 + 0.002, 0.014, 8, trace_gold, 0.7, 0.0);
+            m.add_cylinder(0.44, py, tz0, tz1 + 0.002, 0.014, 8, trace_gold, 0.7, 0.0);
+        }
+    }
+    for bx in [-0.42_f32, 0.42_f32] {
+        m.add_box_clean(bx, 0.04, tz0, tz1, 0.011, 1.02, trace_col, trace_col, 0.42, 0.0);
+    }
+    for tx in [-0.14_f32, 0.0, 0.14] {
+        m.add_box_clean(tx, 0.36, tz0, tz1, 0.010, 0.50, trace_col, trace_col, 0.42, 0.0);
+        m.add_box_clean(tx, -0.52, tz0, tz1, 0.010, 0.32, trace_col, trace_col, 0.42, 0.0);
+    }
+    // Delicate silkscreen border frame lines
+    m.add_box_clean(0.0, 0.94, tz0, tz1, 1.46, 0.009, [0.18, 0.22, 0.29], [0.18, 0.22, 0.29], 0.15, 0.0);
+    m.add_box_clean(0.0, -0.95, tz0, tz1, 1.46, 0.009, [0.18, 0.22, 0.29], [0.18, 0.22, 0.29], 0.15, 0.0);
+
+    // 2. Sleek low-profile brushed-aluminum USB-C shell overhanging +Y edge with REAL hollow cavity
     let uz0 = PCB_HALF_D;
-    let uz1 = PCB_HALF_D + 0.29;
-    let uy = PCB_H * 0.5 - 0.06; // y = 0.72 .. 1.24 (leaves NeoPixel completely clear!)
-    let uw = 0.86;
-    let uh = 0.52;
-    // Main solid housing behind the recessed port mouth
-    m.add_box_clean(0.0, uy - 0.08, uz0, uz1, uw, uh - 0.16, alu_top, alu_side, 0.88, 0.0);
-    // Top wall, bottom wall, left wall, right wall around front cavity opening (+Y face)
-    let mouth_cy = uy + uh * 0.5 - 0.08;
-    m.add_box_clean(0.0, mouth_cy, uz1 - 0.048, uz1, uw, 0.16, alu_top, alu_side, 0.90, 0.0);
-    m.add_box_clean(0.0, mouth_cy, uz0, uz0 + 0.048, uw, 0.16, alu_top, alu_side, 0.90, 0.0);
-    m.add_box_clean(-uw * 0.5 + 0.065, mouth_cy, uz0 + 0.048, uz1 - 0.048, 0.13, 0.16, alu_side, alu_side, 0.88, 0.0);
-    m.add_box_clean(uw * 0.5 - 0.065, mouth_cy, uz0 + 0.048, uz1 - 0.048, 0.13, 0.16, alu_side, alu_side, 0.88, 0.0);
-    // Machined chamfer lip right at the USB-C port entrance + subtle base contact shadow strip
-    m.add_box_clean(0.0, mouth_cy + 0.082, uz1 - 0.036, uz1 + 0.004, uw + 0.015, 0.02, alu_trim, alu_side, 0.95, 0.0);
-    m.add_box_clean(0.0, uy - uh * 0.5 + 0.01, uz0, uz0 + 0.025, uw + 0.04, 0.06, [0.03, 0.036, 0.05], [0.03, 0.036, 0.05], 0.1, 0.0);
-    // Thin brushed seam accents on top face of USB-C shell
-    m.add_box_clean(-0.24, uy - 0.04, uz1, uz1 + 0.004, 0.025, uh - 0.22, alu_side, alu_side, 0.72, 0.0);
-    m.add_box_clean(0.24, uy - 0.04, uz1, uz1 + 0.004, 0.025, uh - 0.22, alu_side, alu_side, 0.72, 0.0);
+    let uz1 = PCB_HALF_D + 0.195;
+    let uy = PCB_H * 0.5 - 0.02;
+    let uw = 0.78;
+    let uh = 0.35;
+    m.add_box_clean(0.0, uy - 0.055, uz0, uz1, uw, uh - 0.11, alu_top, alu_side, 0.90, 0.0);
+    let mouth_cy = uy + uh * 0.5 - 0.055;
+    m.add_box_clean(0.0, mouth_cy, uz1 - 0.032, uz1, uw, 0.11, alu_top, alu_side, 0.92, 0.0);
+    m.add_box_clean(0.0, mouth_cy, uz0, uz0 + 0.032, uw, 0.11, alu_top, alu_side, 0.92, 0.0);
+    m.add_box_clean(-uw * 0.5 + 0.05, mouth_cy, uz0 + 0.032, uz1 - 0.032, 0.10, 0.11, alu_side, alu_side, 0.90, 0.0);
+    m.add_box_clean(uw * 0.5 - 0.05, mouth_cy, uz0 + 0.032, uz1 - 0.032, 0.10, 0.11, alu_side, alu_side, 0.90, 0.0);
+    // Crisp CNC specular bevel rim + brushed grooves + dark anchor shadow
+    m.add_box_clean(0.0, mouth_cy + 0.056, uz1 - 0.024, uz1 + 0.004, uw + 0.012, 0.016, alu_trim, alu_side, 0.96, 0.0);
+    m.add_box_clean(0.0, uy - uh * 0.5 + 0.008, uz0, uz0 + 0.022, uw + 0.03, 0.04, cavity_dark, cavity_dark, 0.1, 0.0);
+    m.add_box_clean(-0.22, uy - 0.03, uz1, uz1 + 0.004, 0.014, uh - 0.14, alu_side, alu_side, 0.72, 0.0);
+    m.add_box_clean(0.22, uy - 0.03, uz1, uz1 + 0.004, 0.014, uh - 0.14, alu_side, alu_side, 0.72, 0.0);
     // Dark recessed interior + centered USB-C tongue
-    m.add_box_clean(0.0, mouth_cy - 0.055, uz0 + 0.048, uz1 - 0.048, uw - 0.26, 0.05, cavity_dark, cavity_dark, 0.1, 0.0);
-    m.add_box_clean(0.0, mouth_cy - 0.01, (uz0 + uz1) * 0.5 - 0.022, (uz0 + uz1) * 0.5 + 0.022, 0.42, 0.12, [0.16, 0.18, 0.22], gold, 0.6, 0.0);
+    m.add_box_clean(0.0, mouth_cy - 0.035, uz0 + 0.032, uz1 - 0.032, uw - 0.20, 0.045, cavity_dark, cavity_dark, 0.1, 0.0);
+    m.add_box_clean(0.0, mouth_cy - 0.004, (uz0 + uz1) * 0.5 - 0.015, (uz0 + uz1) * 0.5 + 0.015, 0.36, 0.09, [0.14, 0.16, 0.20], gold, 0.65, 0.0);
 
     // 3. Raised BOOT & RST tactile switches with cylindrical metallic caps
-    for bx in [-0.56_f32, 0.56_f32] {
-        m.add_box_clean(bx, 0.56, PCB_HALF_D, PCB_HALF_D + 0.075, 0.20, 0.22, btn_body, [0.10, 0.12, 0.16], 0.25, 0.0);
-        m.add_cylinder(bx, 0.56, PCB_HALF_D + 0.075, PCB_HALF_D + 0.135, 0.064, 16, btn_cap, 0.88, 0.0);
+    for bx in [-0.54_f32, 0.54_f32] {
+        m.add_box_clean(bx, 0.56, PCB_HALF_D, PCB_HALF_D + 0.062, 0.19, 0.20, btn_body, [0.08, 0.10, 0.14], 0.28, 0.0);
+        m.add_cylinder(bx, 0.56, PCB_HALF_D + 0.062, PCB_HALF_D + 0.116, 0.056, 16, btn_cap, 0.90, 0.0);
     }
 
-    // 4. Raised NeoPixel housing bezel prism (fully visible below USB-C shell!)
-    m.add_box_clean(0.0, 0.47, PCB_HALF_D, PCB_HALF_D + 0.095, 0.27, 0.27, [0.72, 0.77, 0.84], [0.38, 0.43, 0.52], 0.78, 0.0);
-    m.add_box_clean(0.0, 0.47, PCB_HALF_D + 0.095, PCB_HALF_D + 0.108, 0.20, 0.20, [0.06, 0.075, 0.10], [0.04, 0.05, 0.07], 0.15, 0.0);
+    // 4. Raised NeoPixel housing bezel prism (fully clear below USB-C shell!)
+    m.add_box_clean(0.0, 0.47, PCB_HALF_D, PCB_HALF_D + 0.078, 0.25, 0.25, [0.76, 0.81, 0.88], [0.36, 0.42, 0.52], 0.84, 0.0);
+    m.add_box_clean(0.0, 0.47, PCB_HALF_D + 0.078, PCB_HALF_D + 0.092, 0.185, 0.185, [0.035, 0.042, 0.058], [0.025, 0.032, 0.044], 0.15, 0.0);
 
-    // 5. Chunky minimal RP2040 silicon die block (+0.135 .. +0.270)
-    m.add_box_clean(0.0, -0.08, PCB_HALF_D, PCB_HALF_D + 0.135, 0.66, 0.66, die_top, die_side, 0.24, 0.0);
-    // Tiny pin-1 chamfer dot
-    m.add_cylinder(-0.22, 0.14, PCB_HALF_D + 0.135, PCB_HALF_D + 0.146, 0.030, 12, [0.70, 0.76, 0.84], 0.65, 0.0);
+    // 5. RP2040 QFN-56 silicon die + 28 fine metallic silver perimeter lead-frame pins!
+    m.add_box_clean(0.0, -0.04, PCB_HALF_D, PCB_HALF_D + 0.112, 0.60, 0.60, die_top, die_side, 0.22, 0.0);
+    m.add_box_clean(0.0, -0.04, PCB_HALF_D + 0.112, PCB_HALF_D + 0.118, 0.52, 0.52, [0.035, 0.041, 0.054], die_side, 0.16, 0.0);
+    m.add_cylinder(-0.19, 0.15, PCB_HALF_D + 0.118, PCB_HALF_D + 0.126, 0.022, 12, [0.72, 0.78, 0.86], 0.7, 0.0);
+    for k in 0..7 {
+        let off = -0.21 + k as f32 * 0.07;
+        m.add_box_clean(off, -0.04 + 0.322, PCB_HALF_D, PCB_HALF_D + 0.026, 0.022, 0.052, silver, silver, 0.92, 0.0);
+        m.add_box_clean(off, -0.04 - 0.322, PCB_HALF_D, PCB_HALF_D + 0.026, 0.022, 0.052, silver, silver, 0.92, 0.0);
+        m.add_box_clean(-0.322, -0.04 + off, PCB_HALF_D, PCB_HALF_D + 0.026, 0.052, 0.022, silver, silver, 0.92, 0.0);
+        m.add_box_clean(0.322, -0.04 + off, PCB_HALF_D, PCB_HALF_D + 0.026, 0.052, 0.022, silver, silver, 0.92, 0.0);
+    }
 
-    // 6. Raised RGB LED bar housing (lens drawn dynamically)
-    m.add_box_clean(0.0, -0.68, PCB_HALF_D, PCB_HALF_D + 0.090, 0.34, 0.155, [0.20, 0.23, 0.29], [0.10, 0.12, 0.16], 0.38, 0.0);
+    // 5b. W25Q16 Flash IC (lower-left) + 12 MHz silver Crystal Oscillator (lower-right)
+    m.add_box_clean(-0.38, -0.62, PCB_HALF_D, PCB_HALF_D + 0.070, 0.24, 0.20, die_top, die_side, 0.20, 0.0);
+    for k in 0..4 {
+        let py = -0.695 + k as f32 * 0.05;
+        m.add_box_clean(-0.518, py, PCB_HALF_D, PCB_HALF_D + 0.024, 0.042, 0.018, silver, silver, 0.88, 0.0);
+        m.add_box_clean(-0.242, py, PCB_HALF_D, PCB_HALF_D + 0.024, 0.042, 0.018, silver, silver, 0.88, 0.0);
+    }
+    m.add_box_clean(0.38, -0.62, PCB_HALF_D, PCB_HALF_D + 0.058, 0.22, 0.15, [0.74, 0.78, 0.84], [0.42, 0.47, 0.55], 0.92, 0.0);
 
-    // 7. 14 sleek CNC 3D wraparound gold castellations (top + full PCB thickness + bottom!)
+    // 5c. Subtle raised 0402 SMD resistors/capacitors flanking top & sides
+    for &(sx, sy) in &[(-0.54_f32, 0.24_f32), (-0.54, 0.10), (0.54, 0.24), (0.54, 0.10), (-0.28, 0.54), (0.28, 0.54)] {
+        m.add_box_clean(sx, sy, PCB_HALF_D, PCB_HALF_D + 0.032, 0.070, 0.038, smd_body, smd_body, 0.25, 0.0);
+        m.add_box_clean(sx - 0.032, sy, PCB_HALF_D, PCB_HALF_D + 0.034, 0.019, 0.040, silver, silver, 0.88, 0.0);
+        m.add_box_clean(sx + 0.032, sy, PCB_HALF_D, PCB_HALF_D + 0.034, 0.019, 0.040, silver, silver, 0.88, 0.0);
+    }
+
+    // 6. Raised RGB LED bar housing (center bottom, lens drawn dynamically)
+    m.add_box_clean(0.0, -0.76, PCB_HALF_D, PCB_HALF_D + 0.072, 0.28, 0.125, [0.16, 0.19, 0.25], [0.07, 0.09, 0.13], 0.36, 0.0);
+
+    // 7. 14 rounded-barrel CNC 3D wraparound gold castellations (flat tongue + half-cylinder edge!)
     for i in 0..7 {
         let py = pad_y(i);
         for sx in [-1.0_f32, 1.0_f32] {
             let edge_x = sx * (PCB_W * 0.5);
-            m.add_box_clean(
-                edge_x + sx * 0.014,
-                py,
-                -PCB_HALF_D - 0.018,
-                PCB_HALF_D + 0.018,
-                0.185,
-                0.112,
-                gold,
-                gold_side,
-                0.92,
-                0.0,
-            );
+            // Flat wraparound gold pad across top, side, and bottom
+            m.add_box_clean(edge_x - sx * 0.015, py, -PCB_HALF_D - 0.016, PCB_HALF_D + 0.016, 0.155, 0.108, gold, gold_side, 0.94, 0.0);
+            // Cylindrical outer plated barrel catching crisp metallic specular highlights!
+            m.add_cylinder(edge_x + sx * 0.06, py, -PCB_HALF_D - 0.016, PCB_HALF_D + 0.016, 0.054, 14, gold, 0.95, 0.0);
             // Recessed via hole illusion on front & back
-            m.add_cylinder(edge_x - sx * 0.014, py, PCB_HALF_D + 0.018, PCB_HALF_D + 0.022, 0.032, 10, cavity_dark, 0.1, 0.0);
-            m.add_cylinder(edge_x - sx * 0.014, py, -PCB_HALF_D - 0.022, -PCB_HALF_D - 0.018, 0.032, 10, cavity_dark, 0.1, 0.0);
+            m.add_cylinder(edge_x - sx * 0.01, py, PCB_HALF_D + 0.016, PCB_HALF_D + 0.021, 0.032, 10, cavity_dark, 0.1, 0.0);
+            m.add_cylinder(edge_x - sx * 0.01, py, -PCB_HALF_D - 0.021, -PCB_HALF_D - 0.016, 0.032, 10, cavity_dark, 0.1, 0.0);
         }
     }
 
-    // 8. Back-face extruded gold SWD circular pads & BAT+ / BAT- rectangular pads
+    // 8. Back-face extruded gold SWD circular pads & BAT+ / BAT- rectangular pads + trace accents
     for &(sx, sy) in &[(-0.24_f32, 0.18_f32), (0.24, 0.18), (-0.24, -0.26), (0.24, -0.26)] {
-        m.add_cylinder(sx, sy, -PCB_HALF_D - 0.028, -PCB_HALF_D, 0.125, 18, gold, 0.88, 0.0);
+        m.add_cylinder(sx, sy, -PCB_HALF_D - 0.028, -PCB_HALF_D, 0.125, 18, gold, 0.92, 0.0);
         m.add_cylinder(sx, sy, -PCB_HALF_D - 0.032, -PCB_HALF_D - 0.028, 0.045, 10, cavity_dark, 0.1, 0.0);
     }
     for &bx in &[-0.25_f32, 0.25_f32] {
-        m.add_box_clean(bx, -0.72, -PCB_HALF_D - 0.028, -PCB_HALF_D, 0.28, 0.14, gold, gold_side, 0.88, 0.0);
+        m.add_box_clean(bx, -0.72, -PCB_HALF_D - 0.028, -PCB_HALF_D, 0.28, 0.14, gold, gold_side, 0.92, 0.0);
     }
 
     m.verts
 }
 
-fn build_dynamic_mesh(neo: [u8; 3], rgb: [u8; 3], left_vis: &[PadVisual; 7], right_vis: &[PadVisual; 7]) -> Vec<f32> {
+fn build_dynamic_mesh(neo: [u8; 3], rgb: [u8; 3], pwr_pulse: f32, left_vis: &[PadVisual; 7], right_vis: &[PadVisual; 7]) -> Vec<f32> {
     let mut m = MeshBuilder::new();
     let neo_f = [neo[0] as f32 / 255.0, neo[1] as f32 / 255.0, neo[2] as f32 / 255.0];
     let neo_on = (neo[0] as u16 + neo[1] as u16 + neo[2] as u16) > 8;
-    let neo_col = if neo_on { neo_f } else { [0.22, 0.27, 0.35] };
-    let neo_em = if neo_on { 0.88 } else { 0.0 };
-    // True 3D glowing NeoPixel dome hemisphere (positioned cleanly below USB-C)!
-    m.add_dome(0.0, 0.47, PCB_HALF_D + 0.108, 0.088, 7, 18, neo_col, if neo_on { 0.1 } else { 0.35 }, neo_em);
+    let neo_col = if neo_on { neo_f } else { [0.22, 0.28, 0.36] };
+    let neo_em = if neo_on { 0.92 } else { 0.0 };
+    m.add_dome(0.0, 0.47, PCB_HALF_D + 0.092, 0.082, 7, 18, neo_col, if neo_on { 0.08 } else { 0.35 }, neo_em);
 
     let rgb_f = [rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0];
     let rgb_on = (rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16) > 8;
-    let rgb_col = if rgb_on { rgb_f } else { [0.11, 0.13, 0.18] };
-    let rgb_em = if rgb_on { 0.90 } else { 0.0 };
-    m.add_box_clean(0.0, -0.68, PCB_HALF_D + 0.090, PCB_HALF_D + 0.120, 0.22, 0.085, rgb_col, rgb_col, 0.15, rgb_em);
+    let rgb_col = if rgb_on { rgb_f } else { [0.10, 0.12, 0.17] };
+    let rgb_em = if rgb_on { 0.94 } else { 0.0 };
+    m.add_box_clean(0.0, -0.76, PCB_HALF_D + 0.072, PCB_HALF_D + 0.100, 0.18, 0.064, rgb_col, rgb_col, 0.12, rgb_em);
+
+    // Crisp glowing emerald PWR micro-LED above D6
+    let pwr_g = 0.80 + 0.20 * pwr_pulse;
+    m.add_box_clean(-0.56, -0.44, PCB_HALF_D, PCB_HALF_D + 0.042, 0.076, 0.050, [0.22, pwr_g, 0.56], [0.12, pwr_g * 0.85, 0.42], 0.1, 0.95);
 
     // Glowing mode indicator collars around active/selected pads
     for i in 0..7 {
@@ -562,10 +682,10 @@ fn build_dynamic_mesh(neo: [u8; 3], rgb: [u8; 3], left_vis: &[PadVisual; 7], rig
             };
             let edge_x = sx * (PCB_W * 0.5);
             if let Some((c, em)) = dot_col {
-                m.add_cylinder(edge_x - sx * 0.014, py, PCB_HALF_D + 0.018, PCB_HALF_D + 0.032, 0.040, 10, c, 0.15, em);
+                m.add_cylinder(edge_x - sx * 0.01, py, PCB_HALF_D + 0.016, PCB_HALF_D + 0.030, 0.038, 10, c, 0.15, em);
             }
             if pv.selected {
-                m.add_box_clean(edge_x + sx * 0.014, py, PCB_HALF_D + 0.018, PCB_HALF_D + 0.028, 0.215, 0.138, [0.58, 0.77, 0.99], [0.40, 0.65, 0.96], 0.3, 0.7);
+                m.add_box_clean(edge_x + sx * 0.01, py, PCB_HALF_D + 0.016, PCB_HALF_D + 0.026, 0.215, 0.132, [0.58, 0.77, 0.99], [0.40, 0.65, 0.96], 0.3, 0.75);
             }
         }
     }
@@ -577,6 +697,13 @@ fn build_dynamic_mesh(neo: [u8; 3], rgb: [u8; 3], left_vis: &[PadVisual; 7], rig
 // ---------------------------------------------------------------------------
 
 struct GpuRenderer {
+    bg_program: glow::Program,
+    vao_bg: glow::VertexArray,
+    vbo_bg: glow::Buffer,
+    u_bg_res: Option<glow::UniformLocation>,
+    u_bg_left: Option<glow::UniformLocation>,
+    u_bg_right: Option<glow::UniformLocation>,
+    u_bg_zoom: Option<glow::UniformLocation>,
     program: glow::Program,
     vao_static: glow::VertexArray,
     _vbo_static: glow::Buffer,
@@ -586,6 +713,66 @@ struct GpuRenderer {
     u_mvp: Option<glow::UniformLocation>,
     u_model: Option<glow::UniformLocation>,
 }
+
+const BG_VERT_GLSL: &str = r#"
+attribute vec2 a_uv;
+varying vec2 v_uv;
+void main() {
+    v_uv = a_uv;
+    gl_Position = vec4(a_uv * 2.0 - 1.0, 0.999, 1.0);
+}
+"#;
+
+const BG_FRAG_GLSL: &str = r#"
+#ifdef GL_ES
+precision mediump float;
+#endif
+varying vec2 v_uv;
+uniform vec2 u_res;
+uniform vec3 u_left;
+uniform vec3 u_right;
+uniform float u_zoom;
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    vec2 px = v_uv * u_res;
+    float aspect = u_res.x / max(u_res.y, 1.0);
+    vec2 p = (v_uv - 0.5) * vec2(aspect, 1.0);
+
+    // Deep studio obsidian vignette
+    vec3 col = mix(vec3(0.036, 0.052, 0.078), vec3(0.016, 0.022, 0.034), smoothstep(0.0, 0.92, length(p * vec2(0.85, 1.05))));
+
+    // Smooth dual-tone studio bounce lights (zero stepped banding!)
+    float d_left = length(p - vec2(-0.24 * aspect, 0.18));
+    float d_right = length(p - vec2(0.24 * aspect, -0.18));
+    col += u_left * exp(-d_left * d_left * 3.8) * 0.17;
+    col += u_right * exp(-d_right * d_right * 3.6) * 0.16;
+
+    // Subtle center halo behind the PCB
+    float d_mid = length(p * vec2(1.05, 0.92));
+    col += vec3(0.18, 0.30, 0.46) * exp(-d_mid * d_mid * 5.2) * 0.10;
+
+    // Crisp micro dot-grid reticle fading smoothly outward
+    vec2 cell = mod(px + 10.0, 20.0) - 10.0;
+    float dot_m = 1.0 - smoothstep(0.55, 1.35, length(cell));
+    float grid_fade = smoothstep(0.88, 0.08, length(p * vec2(0.82, 1.0)));
+    col += vec3(0.46, 0.68, 0.92) * (dot_m * grid_fade * 0.085);
+
+    // Soft grounded shadow below the floating XIAO slab
+    vec2 sp = (p - vec2(0.0, -0.36)) / vec2(0.28 * u_zoom, 0.055);
+    float sh = exp(-dot(sp, sp) * 1.45) * 0.44;
+    col *= (1.0 - sh);
+
+    // Anti-banding dither (+/- 0.5 / 255)
+    col += (hash12(px) - 0.5) / 255.0;
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"#;
 
 const VERT_GLSL: &str = r#"
 attribute vec3 a_pos;
@@ -618,19 +805,22 @@ varying vec3 v_world;
 void main() {
     vec3 n = normalize(v_norm);
     vec3 view = normalize(vec3(0.0, 0.0, 1.0));
-    vec3 key = normalize(vec3(0.55, 0.72, 0.90));
-    vec3 rim = normalize(vec3(-0.78, -0.25, 0.45));
+    vec3 key = normalize(vec3(0.48, 0.74, 0.88));
+    vec3 rim = normalize(vec3(-0.82, 0.18, 0.42));
+    vec3 fill = normalize(vec3(0.65, -0.75, 0.35));
     float diff_key = max(dot(n, key), 0.0);
     float diff_rim = max(dot(n, rim), 0.0);
+    float diff_fill = max(dot(n, fill), 0.0);
     vec3 half_v = normalize(key + view);
-    float shin = mix(22.0, 72.0, v_mat.x);
-    float spec = pow(max(dot(n, half_v), 0.0), shin) * mix(0.18, 0.95, v_mat.x);
-    float fres = pow(1.0 - max(dot(n, view), 0.0), 3.0) * 0.22;
-    float amb = 0.28 + 0.10 * n.y;
-    vec3 lit = v_col * (amb + diff_key * 0.88)
-             + vec3(0.45, 0.68, 0.95) * (diff_rim * 0.22 + fres)
-             + mix(vec3(0.92, 0.96, 1.0), v_col * 1.15, v_mat.x * 0.5) * spec;
-    vec3 out_col = mix(lit, v_col * 1.25, v_mat.y);
+    float shin = mix(28.0, 88.0, v_mat.x);
+    float spec = pow(max(dot(n, half_v), 0.0), shin) * mix(0.24, 1.05, v_mat.x);
+    float fres = pow(1.0 - max(dot(n, view), 0.0), 2.8) * 0.30;
+    float amb = 0.24 + 0.10 * n.y;
+    vec3 lit = v_col * (amb + diff_key * 0.94)
+             + vec3(0.24, 0.78, 0.96) * (diff_rim * 0.26 + fres * 0.7)
+             + vec3(0.62, 0.44, 0.96) * (diff_fill * 0.14 + fres * 0.3)
+             + mix(vec3(0.92, 0.96, 1.0), v_col * 1.18, v_mat.x * 0.55) * spec;
+    vec3 out_col = mix(lit, v_col * 1.32, v_mat.y);
     gl_FragColor = vec4(clamp(out_col, 0.0, 1.0), 1.0);
 }
 "#;
@@ -658,18 +848,8 @@ unsafe fn setup_attribs(gl: &glow::Context, program: glow::Program) {
 
 impl GpuRenderer {
     unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
-        let program = gl.create_program()?;
         let is_gles = gl.version().is_embedded;
-        let vs_src = if is_gles {
-            format!("#version 100\n{VERT_GLSL}")
-        } else {
-            format!("#version 120\n{VERT_GLSL}")
-        };
-        let fs_src = if is_gles {
-            format!("#version 100\n{FRAG_GLSL}")
-        } else {
-            format!("#version 120\n{FRAG_GLSL}")
-        };
+        let hdr = if is_gles { "#version 100" } else { "#version 120" };
         let compile = |kind: u32, src: &str| -> Result<glow::Shader, String> {
             let sh = gl.create_shader(kind)?;
             gl.shader_source(sh, src);
@@ -681,18 +861,41 @@ impl GpuRenderer {
             }
             Ok(sh)
         };
-        let vs = compile(glow::VERTEX_SHADER, &vs_src)?;
-        let fs = compile(glow::FRAGMENT_SHADER, &fs_src)?;
-        gl.attach_shader(program, vs);
-        gl.attach_shader(program, fs);
-        gl.link_program(program);
-        gl.detach_shader(program, vs);
-        gl.detach_shader(program, fs);
-        gl.delete_shader(vs);
-        gl.delete_shader(fs);
-        if !gl.get_program_link_status(program) {
-            return Err(gl.get_program_info_log(program));
+        let link = |vs_body: &str, fs_body: &str| -> Result<glow::Program, String> {
+            let p = gl.create_program()?;
+            let vs = compile(glow::VERTEX_SHADER, &format!("{hdr}\n{vs_body}"))?;
+            let fs = compile(glow::FRAGMENT_SHADER, &format!("{hdr}\n{fs_body}"))?;
+            gl.attach_shader(p, vs);
+            gl.attach_shader(p, fs);
+            gl.link_program(p);
+            gl.detach_shader(p, vs);
+            gl.detach_shader(p, fs);
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            if !gl.get_program_link_status(p) {
+                return Err(gl.get_program_info_log(p));
+            }
+            Ok(p)
+        };
+
+        let bg_program = link(BG_VERT_GLSL, BG_FRAG_GLSL)?;
+        let bg_quad: [f32; 12] = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0];
+        let bg_bytes: &[u8] = std::slice::from_raw_parts(bg_quad.as_ptr() as *const u8, bg_quad.len() * std::mem::size_of::<f32>());
+        let vao_bg = gl.create_vertex_array()?;
+        gl.bind_vertex_array(Some(vao_bg));
+        let vbo_bg = gl.create_buffer()?;
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo_bg));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bg_bytes, glow::STATIC_DRAW);
+        if let Some(loc) = gl.get_attrib_location(bg_program, "a_uv") {
+            gl.enable_vertex_attrib_array(loc);
+            gl.vertex_attrib_pointer_f32(loc, 2, glow::FLOAT, false, 8, 0);
         }
+        let u_bg_res = gl.get_uniform_location(bg_program, "u_res");
+        let u_bg_left = gl.get_uniform_location(bg_program, "u_left");
+        let u_bg_right = gl.get_uniform_location(bg_program, "u_right");
+        let u_bg_zoom = gl.get_uniform_location(bg_program, "u_zoom");
+
+        let program = link(VERT_GLSL, FRAG_GLSL)?;
 
         let static_verts = build_static_xiao_mesh();
         let static_bytes: &[u8] = std::slice::from_raw_parts(
@@ -716,6 +919,13 @@ impl GpuRenderer {
         let u_mvp = gl.get_uniform_location(program, "u_mvp");
         let u_model = gl.get_uniform_location(program, "u_model");
         Ok(Self {
+            bg_program,
+            vao_bg,
+            vbo_bg,
+            u_bg_res,
+            u_bg_left,
+            u_bg_right,
+            u_bg_zoom,
             program,
             vao_static,
             _vbo_static: vbo_static,
@@ -727,12 +937,36 @@ impl GpuRenderer {
         })
     }
 
-    unsafe fn paint(&self, gl: &glow::Context, model: &[f32; 16], mvp: &[f32; 16], dyn_verts: &[f32]) {
+    unsafe fn paint(
+        &self,
+        gl: &glow::Context,
+        vp_size: [f32; 2],
+        bg_left: [f32; 3],
+        bg_right: [f32; 3],
+        zoom: f32,
+        model: &[f32; 16],
+        mvp: &[f32; 16],
+        dyn_verts: &[f32],
+    ) {
+        gl.disable(glow::CULL_FACE);
+
+        // 1. Per-pixel smooth studio chamber backdrop (zero stepped banding!)
+        gl.disable(glow::DEPTH_TEST);
+        gl.depth_mask(false);
+        gl.use_program(Some(self.bg_program));
+        gl.uniform_2_f32(self.u_bg_res.as_ref(), vp_size[0], vp_size[1]);
+        gl.uniform_3_f32(self.u_bg_left.as_ref(), bg_left[0], bg_left[1], bg_left[2]);
+        gl.uniform_3_f32(self.u_bg_right.as_ref(), bg_right[0], bg_right[1], bg_right[2]);
+        gl.uniform_1_f32(self.u_bg_zoom.as_ref(), zoom);
+        gl.bind_vertex_array(Some(self.vao_bg));
+        gl.draw_arrays(glow::TRIANGLES, 0, 6);
+
+        // 2. Hardware-z-buffered solid 3D XIAO RP2040 mesh
+        gl.depth_mask(true);
         gl.enable(glow::DEPTH_TEST);
         gl.depth_func(glow::LESS);
         gl.clear_depth_f32(1.0);
         gl.clear(glow::DEPTH_BUFFER_BIT);
-        gl.disable(glow::CULL_FACE);
 
         gl.use_program(Some(self.program));
         gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, mvp);
@@ -758,6 +992,9 @@ impl GpuRenderer {
     }
 
     unsafe fn destroy(self, gl: &glow::Context) {
+        gl.delete_vertex_array(self.vao_bg);
+        gl.delete_buffer(self.vbo_bg);
+        gl.delete_program(self.bg_program);
         gl.delete_vertex_array(self.vao_static);
         gl.delete_vertex_array(self.vao_dyn);
         gl.delete_buffer(self._vbo_static);
@@ -782,49 +1019,24 @@ pub fn render_xiao_stage(
     let mut actions = Vec::new();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
 
-    // Machined dark studio display bay background with delicate reticle dot grid
+    let (s_neo, s_rgb) = state.step_led_smooth(ui.ctx(), neo, rgb);
+    let pwr_pulse = (ui.input(|i| i.time) as f32 * 2.2).sin() * 0.5 + 0.5;
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(8, 11, 16));
-    let step = 22.0_f32;
-    let mut gy = rect.top() + 14.0;
-    while gy < rect.bottom() - 8.0 {
-        let mut gx = rect.left() + 14.0;
-        while gx < rect.right() - 8.0 {
-            let dist = Pos2::new(gx, gy).distance(rect.center());
-            let max_d = rect.width().max(rect.height()) * 0.56;
-            let falloff = (1.0 - dist / max_d).clamp(0.0, 1.0);
-            if falloff > 0.08 {
-                painter.circle_filled(Pos2::new(gx, gy), 0.9, Color32::from_rgba_unmultiplied(147, 197, 253, (28.0 * falloff) as u8));
-            }
-            gx += step;
-        }
-        gy += step;
-    }
-    let neo_sum = neo[0] as u16 + neo[1] as u16 + neo[2] as u16;
-    let rgb_sum = rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16;
-    // Ambient chamber studio aura
-    let aura_col = if neo_sum > 8 {
-        Color32::from_rgba_unmultiplied(neo[0], neo[1], neo[2], 26)
-    } else if rgb_sum > 8 {
-        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 22)
+    let neo_sum = s_neo[0] as u16 + s_neo[1] as u16 + s_neo[2] as u16;
+    let rgb_sum = s_rgb[0] as u16 + s_rgb[1] as u16 + s_rgb[2] as u16;
+    // Dual-tone studio bounce passed directly to per-pixel GLSL backdrop shader
+    let c_left = if neo_sum > 8 {
+        [s_neo[0] as f32 / 255.0, s_neo[1] as f32 / 255.0, s_neo[2] as f32 / 255.0]
     } else {
-        Color32::from_rgba_unmultiplied(110, 150, 210, 15)
+        [0.08, 0.72, 0.84]
     };
-    for k in (1..=5).rev() {
-        let rad = rect.height().min(rect.width()) * (0.12 + k as f32 * 0.105);
-        painter.circle_filled(rect.center(), rad, Color32::from_rgba_unmultiplied(aura_col.r(), aura_col.g(), aura_col.b(), (aura_col.a() / k).max(2)));
-    }
-    // Soft grounded shadow below the floating slab
-    let sh_center = rect.center() + Vec2::new(0.0, rect.height() * 0.36);
-    for k in (1..=3).rev() {
-        let rx = 74.0 * state.zoom * (0.7 + k as f32 * 0.22);
-        let ry = 10.0 * (0.6 + k as f32 * 0.3);
-        painter.rect_filled(
-            Rect::from_center_size(sh_center, Vec2::new(rx * 2.0, ry * 2.0)),
-            Rounding::same(ry),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 55 / k),
-        );
-    }
+    let c_right = if rgb_sum > 8 {
+        [s_rgb[0] as f32 / 255.0, s_rgb[1] as f32 / 255.0, s_rgb[2] as f32 / 255.0]
+    } else {
+        [0.54, 0.36, 0.96]
+    };
+    let vp_zoom = state.zoom;
+    let vp_size = [rect.width(), rect.height()];
 
     // Handle drag-to-orbit, inertia, wheel zoom, double-click reset
     if resp.hovered() {
@@ -860,12 +1072,16 @@ pub fn render_xiao_stage(
 
     let aspect = (rect.width() / rect.height().max(1.0)).max(0.2);
     let (model, mvp) = model_view_proj(aspect, state.rx, state.ry, state.zoom);
-    let dyn_verts = build_dynamic_mesh(neo, rgb, &left_vis, &right_vis);
+    let dyn_verts = build_dynamic_mesh(s_neo, s_rgb, pwr_pulse, &left_vis, &right_vis);
 
-    // Paint true OpenGL 3D depth-buffered mesh inside `rect`
+    // Paint smooth GLSL studio backdrop + true OpenGL 3D depth-buffered mesh inside `rect`
     let gpu_arc = state.gpu.clone();
-    let cb = eframe::egui_glow::CallbackFn::new(move |_info, painter_gl| {
+    let cb = eframe::egui_glow::CallbackFn::new(move |info, painter_gl| {
         let gl = painter_gl.gl();
+        let vp = [
+            (vp_size[0] * info.pixels_per_point).max(1.0),
+            (vp_size[1] * info.pixels_per_point).max(1.0),
+        ];
         let mut guard = match gpu_arc.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -879,7 +1095,7 @@ pub fn render_xiao_stage(
             }
         }
         if let Some(renderer) = guard.as_ref() {
-            unsafe { renderer.paint(gl, &model, &mvp, &dyn_verts) };
+            unsafe { renderer.paint(gl, vp, c_left, c_right, vp_zoom, &model, &mvp, &dyn_verts) };
         }
     });
     painter.add(egui::PaintCallback {
@@ -894,29 +1110,58 @@ pub fn render_xiao_stage(
     let edge_fade = (ry_rad.cos().abs() - 0.20).clamp(0.0, 0.32) / 0.32;
 
     if facing_front {
-        // Soft emissive bloom around NeoPixel & RGB LED (fades smoothly edge-on)
+        // Multi-ring ultra-soft emissive bloom around NeoPixel, RGB LED, and emerald PWR micro-LED
         let bloom_fade = ry_rad.cos().max(0.0);
         if neo_sum > 8 && bloom_fade > 0.15 {
-            if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, 0.47, PCB_HALF_D + 0.15]) {
-                painter.circle_filled(pt, 18.0 * state.zoom, Color32::from_rgba_unmultiplied(neo[0], neo[1], neo[2], (38.0 * bloom_fade) as u8));
-                painter.circle_filled(pt, 10.0 * state.zoom, Color32::from_rgba_unmultiplied(neo[0], neo[1], neo[2], (62.0 * bloom_fade) as u8));
+            if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, 0.47, PCB_HALF_D + 0.13]) {
+                for k in (1..=6).rev() {
+                    let frac = k as f32 / 6.0;
+                    painter.circle_filled(pt, (5.5 + 21.0 * frac) * state.zoom, Color32::from_rgba_unmultiplied(s_neo[0], s_neo[1], s_neo[2], ((22.0 * (1.0 - frac * 0.72)) * bloom_fade) as u8));
+                }
             }
         }
         if rgb_sum > 8 && bloom_fade > 0.15 {
-            if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, -0.68, PCB_HALF_D + 0.13]) {
-                painter.circle_filled(pt, 16.0 * state.zoom, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (34.0 * bloom_fade) as u8));
+            if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, -0.76, PCB_HALF_D + 0.11]) {
+                for k in (1..=6).rev() {
+                    let frac = k as f32 / 6.0;
+                    painter.circle_filled(pt, (4.5 + 17.5 * frac) * state.zoom, Color32::from_rgba_unmultiplied(s_rgb[0], s_rgb[1], s_rgb[2], ((20.0 * (1.0 - frac * 0.72)) * bloom_fade) as u8));
+                }
             }
         }
-        // Minimal RP2040 wordmark projected onto chip face
+        if bloom_fade > 0.25 {
+            if let Some((pt, _)) = project_pt(&mvp, rect, [-0.56, -0.44, PCB_HALF_D + 0.045]) {
+                for k in (1..=4).rev() {
+                    let frac = k as f32 / 4.0;
+                    painter.circle_filled(pt, (2.2 + 7.5 * frac) * state.zoom, Color32::from_rgba_unmultiplied(52, 211, 153, (((20.0 + 18.0 * pwr_pulse) * (1.0 - frac * 0.65)) * bloom_fade) as u8));
+                }
+            }
+        }
+        // Crisp silkscreen wordmarks projected onto PCB & chip faces
         if edge_fade > 0.35 {
-            if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, -0.08, PCB_HALF_D + 0.14]) {
-                painter.text(
-                    pt,
-                    Align2::CENTER_CENTER,
-                    "RP2040",
-                    theme::display_font((9.2 * state.zoom).clamp(7.0, 14.0)),
-                    Color32::from_rgba_unmultiplied(216, 226, 240, (220.0 * edge_fade) as u8),
-                );
+            let a = (232.0 * edge_fade) as u8;
+            // Crisp subtle inset vignette border
+        if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, -0.02, PCB_HALF_D + 0.122]) {
+                painter.text(pt, Align2::CENTER_CENTER, "RP2040", theme::display_font((8.8 * state.zoom).clamp(7.0, 13.5)), Color32::from_rgba_unmultiplied(230, 238, 250, a));
+            }
+            if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, -0.14, PCB_HALF_D + 0.122]) {
+                painter.text(pt, Align2::CENTER_CENTER, "DUAL M0+", egui::FontId::monospace((5.2 * state.zoom).clamp(4.2, 7.6)), Color32::from_rgba_unmultiplied(136, 156, 188, (190.0 * edge_fade) as u8));
+            }
+            for &(lbl, sx, sy, sz, is_dark) in &[
+                ("BOOT", -0.54_f32, 0.72_f32, PCB_HALF_D + 0.01, false),
+                ("RST", 0.54, 0.72, PCB_HALF_D + 0.01, false),
+                ("NEO", 0.0, 0.65, PCB_HALF_D + 0.01, false),
+                ("2MB", -0.38, -0.62, PCB_HALF_D + 0.075, false),
+                ("12M", 0.38, -0.62, PCB_HALF_D + 0.063, true),
+                ("RGB", 0.0, -0.92, PCB_HALF_D + 0.01, false),
+            ] {
+                if let Some((pt, _)) = project_pt(&mvp, rect, [sx, sy, sz]) {
+                    let lc = if is_dark {
+                        Color32::from_rgba_unmultiplied(28, 34, 44, (220.0 * edge_fade) as u8)
+                    } else {
+                        Color32::from_rgba_unmultiplied(166, 184, 210, (190.0 * edge_fade) as u8)
+                    };
+                    painter.text(pt, Align2::CENTER_CENTER, lbl, egui::FontId::monospace((5.3 * state.zoom).clamp(4.4, 7.8)), lc);
+                }
             }
         }
     } else if edge_fade > 0.35 {
@@ -949,7 +1194,7 @@ pub fn render_xiao_stage(
                 }
             }
             if !handled_click {
-                if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, -0.68, PCB_HALF_D + 0.12]) {
+                if let Some((pt, _)) = project_pt(&mvp, rect, [0.0, -0.76, PCB_HALF_D + 0.10]) {
                     if pt.distance(cp) < 18.0 * state.zoom {
                         actions.push(Xiao3dAction::ClickRgb);
                         handled_click = true;
