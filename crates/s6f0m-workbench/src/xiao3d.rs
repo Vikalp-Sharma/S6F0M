@@ -466,8 +466,12 @@ pub fn build_static_xiao_mesh() -> Vec<f32> {
     m.add_box_clean(0.0, mouth_cy, uz0, uz0 + 0.048, uw, 0.16, alu_top, alu_side, 0.90, 0.0);
     m.add_box_clean(-uw * 0.5 + 0.065, mouth_cy, uz0 + 0.048, uz1 - 0.048, 0.13, 0.16, alu_side, alu_side, 0.88, 0.0);
     m.add_box_clean(uw * 0.5 - 0.065, mouth_cy, uz0 + 0.048, uz1 - 0.048, 0.13, 0.16, alu_side, alu_side, 0.88, 0.0);
-    // Machined chamfer lip right at the USB-C port entrance
+    // Machined chamfer lip right at the USB-C port entrance + subtle base contact shadow strip
     m.add_box_clean(0.0, mouth_cy + 0.082, uz1 - 0.036, uz1 + 0.004, uw + 0.015, 0.02, alu_trim, alu_side, 0.95, 0.0);
+    m.add_box_clean(0.0, uy - uh * 0.5 + 0.01, uz0, uz0 + 0.025, uw + 0.04, 0.06, [0.03, 0.036, 0.05], [0.03, 0.036, 0.05], 0.1, 0.0);
+    // Thin brushed seam accents on top face of USB-C shell
+    m.add_box_clean(-0.24, uy - 0.04, uz1, uz1 + 0.004, 0.025, uh - 0.22, alu_side, alu_side, 0.72, 0.0);
+    m.add_box_clean(0.24, uy - 0.04, uz1, uz1 + 0.004, 0.025, uh - 0.22, alu_side, alu_side, 0.72, 0.0);
     // Dark recessed interior + centered USB-C tongue
     m.add_box_clean(0.0, mouth_cy - 0.055, uz0 + 0.048, uz1 - 0.048, uw - 0.26, 0.05, cavity_dark, cavity_dark, 0.1, 0.0);
     m.add_box_clean(0.0, mouth_cy - 0.01, (uz0 + uz1) * 0.5 - 0.022, (uz0 + uz1) * 0.5 + 0.022, 0.42, 0.12, [0.16, 0.18, 0.22], gold, 0.6, 0.0);

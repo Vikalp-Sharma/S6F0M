@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "s6f0m-workbench"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "eframe",
  "egui",

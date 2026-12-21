@@ -132,6 +132,7 @@ enum BgEvent {
     WipeDone(Result<String, String>),
     BootselFlashDone(Result<(u64, String), String>),
     LightLiveDone(Result<String, String>),
+    CdcReply { tag: &'static str, res: Result<(String, String), String> },
 }
 
 pub struct WorkbenchApp {
@@ -566,27 +567,29 @@ impl WorkbenchApp {
     }
 
     fn resume_board(&mut self) {
-        let res = self.host.lock().map(|mut st| backend::write_cdc_line(&mut st, "@s6 run\n")).unwrap_or_else(|_| Err("lock".into()));
-        match res {
-            Ok(p) => {
-                self.light_live_status = "Program running on XIAO".into();
-                self.light_live_on = false;
-                self.log(format!("[lights] resumed program on {p}"), LogKind::Ok);
-                self.toast("Resumed program on XIAO", LogKind::Ok, 1800);
-            }
-            Err(e) => {
-                self.log(format!("[lights] {e}"), LogKind::Warn);
-                self.toast("No XIAO CDC port connected", LogKind::Warn, 2000);
-            }
-        }
+        let host = self.host.clone();
+        let tx = self.tx_bg.clone();
+        thread::spawn(move || {
+            let res = host
+                .lock()
+                .ok()
+                .ok_or_else(|| "lock poisoned".to_string())
+                .and_then(|mut st| backend::cdc_transact(&mut st, "@s6 run\n", "[s6f0m]", 350));
+            let _ = tx.send(BgEvent::CdcReply { tag: "lights", res });
+        });
     }
 
     fn send_info(&mut self) {
-        let res = self.host.lock().map(|mut st| backend::write_cdc_line(&mut st, "@s6 info\n")).unwrap_or_else(|_| Err("lock".into()));
-        match res {
-            Ok(_) => self.log("[usb] sent @s6 info", LogKind::Sys),
-            Err(e) => self.log(format!("[usb] {e}"), LogKind::Warn),
-        }
+        let host = self.host.clone();
+        let tx = self.tx_bg.clone();
+        thread::spawn(move || {
+            let res = host
+                .lock()
+                .ok()
+                .ok_or_else(|| "lock poisoned".to_string())
+                .and_then(|mut st| backend::cdc_transact(&mut st, "@s6 info\n", "[s6f0m] info:", 350));
+            let _ = tx.send(BgEvent::CdcReply { tag: "usb", res });
+        });
     }
 
     fn i2s_owned_pins(&self) -> HashMap<&'static str, &'static str> {
@@ -835,15 +838,26 @@ impl WorkbenchApp {
         });
     }
 
+    fn reset_editor_view_state(&mut self) {
+        self.bps.clear();
+        self.errors.clear();
+        self.runtime_error = None;
+        self.err_line = 0;
+        self.light_override = false;
+        self.ac_items.clear();
+        self.ac_prefix.clear();
+        self.ac_dismissed = false;
+        self.cur_line = 1;
+        self.cur_col = 1;
+        self.cursor_char_req = Some(0);
+    }
+
     fn do_new(&mut self) {
         self.code = "Setup {\n  println(\"S6F0M on XIAO RP2040\")\n  neo(0, 200, 255)\n}\n\nForever {\n  blinkled(1, 200, 800)\n}\n".into();
         self.name = "untitled.mfbs".into();
         self.path = None;
         self.dirty = false;
-        self.bps.clear();
-        self.errors.clear();
-        self.runtime_error = None;
-        self.err_line = 0;
+        self.reset_editor_view_state();
         if let Ok(mut st) = self.host.lock() {
             st.current_path = None;
             st.current_name = self.name.clone();
@@ -858,10 +872,7 @@ impl WorkbenchApp {
         self.name = ex.file.to_string();
         self.path = None;
         self.dirty = false;
-        self.bps.clear();
-        self.errors.clear();
-        self.runtime_error = None;
-        self.err_line = 0;
+        self.reset_editor_view_state();
         if let Ok(mut st) = self.host.lock() {
             st.current_path = None;
             st.current_name = self.name.clone();
@@ -892,7 +903,7 @@ impl WorkbenchApp {
                 self.name = name;
                 self.path = Some(path.clone());
                 self.dirty = false;
-                self.bps.clear();
+                self.reset_editor_view_state();
                 self.log(format!("[file] opened {}", path.display()), LogKind::Sys);
                 self.run_sim(false);
             }
@@ -1092,6 +1103,10 @@ impl WorkbenchApp {
             "funcs" => self.modal = Some(Modal::Functions { search: String::new(), cat: "Easy".into() }),
             "docs" => self.modal = Some(Modal::Docs { tab: "Pinout" }),
             "boards" => { self.spawn_board_scan(); self.modal = Some(Modal::Boards); }
+            "examples" => {
+                let names: Vec<String> = EXAMPLES.iter().map(|e| format!("{} ({})", e.file, e.tag)).collect();
+                self.log(format!("Examples: {}", names.join(" · ")), LogKind::Hw);
+            }
             "info" => self.send_info(),
             "resume" => self.resume_board(),
             "rgboff" | "neooff" => {
@@ -1101,16 +1116,19 @@ impl WorkbenchApp {
                 self.queue_light_apply();
             }
             "rgb" | "neo" if parts.len() == 4 => {
-                let r = parts[1].parse::<u8>().unwrap_or(0);
-                let g = parts[2].parse::<u8>().unwrap_or(0);
-                let b = parts[3].parse::<u8>().unwrap_or(0);
-                let (h, s, v) = theme::rgb_to_hsv(r, g, b);
-                self.light_target_neo = cmd == "neo";
-                self.light_hue = h;
-                self.light_sat = s;
-                self.light_bright = v;
-                self.right_tab = RightTab::Lights;
-                self.queue_light_apply();
+                let parse_ch = |s: &str| s.parse::<i32>().map(|v| v.clamp(0, 255) as u8);
+                match (parse_ch(parts[1]), parse_ch(parts[2]), parse_ch(parts[3])) {
+                    (Ok(r), Ok(g), Ok(b)) => {
+                        let (h, s, v) = theme::rgb_to_hsv(r, g, b);
+                        self.light_target_neo = cmd == "neo";
+                        self.light_hue = h;
+                        self.light_sat = s;
+                        self.light_bright = v;
+                        self.right_tab = RightTab::Lights;
+                        self.queue_light_apply();
+                    }
+                    _ => self.log("=> usage: rgb R G B (0..255) or neo R G B (0..255)", LogKind::Err),
+                }
             }
             _ if self.serial_on => {
                 let line = format!("{raw}\r\n");
@@ -1199,6 +1217,22 @@ impl WorkbenchApp {
                     Err(e) => {
                         self.light_live_status = e;
                         self.light_live_on = false;
+                    }
+                },
+                BgEvent::CdcReply { tag, res } => match res {
+                    Ok((path, reply)) => {
+                        if tag == "lights" {
+                            self.light_live_status = format!("Program running on XIAO · {path}");
+                            self.light_live_on = false;
+                            self.toast("Resumed program on XIAO", LogKind::Ok, 1800);
+                        }
+                        self.log(reply, LogKind::Ok);
+                    }
+                    Err(e) => {
+                        self.log(format!("[{tag}] {e}"), LogKind::Warn);
+                        if tag == "lights" {
+                            self.toast(e, LogKind::Warn, 2000);
+                        }
                     }
                 },
             }
@@ -1350,6 +1384,7 @@ impl WorkbenchApp {
                 let r = ui.max_rect();
                 ui.painter().line_segment([Pos2::new(r.left(), r.top() - 5.0), Pos2::new(r.right(), r.top() - 5.0)], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)));
 
+                let mut menu_btn_rect = Rect::NOTHING;
                 ui.horizontal_centered(|ui| {
                     // Brand
                     if let Some(tex) = &self.emblem {
@@ -1399,6 +1434,7 @@ impl WorkbenchApp {
                     // Center machined transport bar
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let menu_btn = ui.add(egui::Button::new(RichText::new("    Miles").size(11.5)).min_size(Vec2::new(68.0, 29.0)));
+                        menu_btn_rect = menu_btn.rect;
                         draw_hamburger_icon(ui.painter(), menu_btn.rect.left_center() + Vec2::new(14.0, 0.0), TEXT);
                         if menu_btn.clicked() {
                             self.show_miles = !self.show_miles;
@@ -1481,55 +1517,62 @@ impl WorkbenchApp {
                 });
 
                 // Miles dropdown popup anchored top-right
-                if self.show_miles {
-                    let area_pos = Pos2::new(ctx.screen_rect().right() - 216.0, 52.0);
-                    egui::Area::new(Id::new("miles_dd"))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(area_pos)
-                        .show(ctx, |ui| {
-                            Frame::none()
-                                .fill(PANEL2)
-                                .stroke(Stroke::new(1.0_f32, LINE_HI))
-                                .rounding(Rounding::same(10.0))
-                                .inner_margin(Margin::same(6.0))
-                                .show(ui, |ui| {
-                                    ui.set_width(200.0);
-                                    let item = |ui: &mut Ui, label: &str, hint: &str, enabled: bool| -> bool {
-                                        let resp = ui.add_enabled(
-                                            enabled,
-                                            egui::Button::new(RichText::new(format!("{label:<22}{hint}")).font(egui::FontId::monospace(10.5)))
-                                                .fill(Color32::TRANSPARENT)
-                                                .stroke(Stroke::NONE)
-                                                .min_size(Vec2::new(196.0, 24.0)),
-                                        );
-                                        resp.clicked()
-                                    };
-                                    if item(ui, "New File", "Ctrl+N", true) { self.show_miles = false; self.do_new(); }
-                                    if item(ui, "Open...", "Ctrl+O", true) { self.show_miles = false; self.do_open(); }
-                                    if item(ui, "Save", "Ctrl+S", true) { self.show_miles = false; self.do_save(false); }
-                                    if item(ui, "Save As...", "Ctrl+Shift+S", true) { self.show_miles = false; self.do_save(true); }
-                                    if item(ui, "Quick Snippets...", "", true) { self.show_miles = false; self.modal = Some(Modal::Snippets); }
-                                    ui.separator();
-                                    if item(ui, "Flash to XIAO", "", !self.flashing && !self.has_error()) { self.show_miles = false; self.do_flash(); }
-                                    if item(ui, "Build UF2", "Ctrl+B", !self.building) { self.show_miles = false; self.do_build(); }
-                                    if item(ui, "Boards & USB", "", true) { self.show_miles = false; self.spawn_board_scan(); self.modal = Some(Modal::Boards); }
-                                    if item(ui, "Serial Monitor", "", true) { self.show_miles = false; self.modal = Some(Modal::Serial); }
-                                    if item(ui, "Wipe / BOOTSEL", "", true) { self.show_miles = false; self.modal = Some(Modal::Wipe); }
-                                    ui.separator();
-                                    if item(ui, "Convert Arduino/C++", "", true) { self.show_miles = false; self.modal = Some(Modal::Convert); }
-                                    if item(ui, "Auto-Format Code", "", true) {
-                                        self.show_miles = false;
-                                        self.code = editor::format_code(&self.code);
-                                        self.dirty = true;
-                                        self.toast("Formatted code", LogKind::Ok, 1500);
-                                    }
-                                    if item(ui, "Export Console Log", "", true) { self.show_miles = false; self.do_save_logs(); }
-                                    if item(ui, "Functions & Aliases", "", true) { self.show_miles = false; self.modal = Some(Modal::Functions { search: String::new(), cat: "Easy".into() }); }
-                                    if item(ui, "Docs & Pinout", "", true) { self.show_miles = false; self.modal = Some(Modal::Docs { tab: "Pinout" }); }
-                                    if item(ui, "Shortcuts", "F1", true) { self.show_miles = false; self.modal = Some(Modal::Shortcuts); }
+                        if self.show_miles {
+                            let area_pos = Pos2::new(ctx.screen_rect().right() - 216.0, 52.0);
+                            let dd_resp = egui::Area::new(Id::new("miles_dd"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(area_pos)
+                                .show(ctx, |ui| {
+                                    Frame::none()
+                                        .fill(PANEL2)
+                                        .stroke(Stroke::new(1.0_f32, LINE_HI))
+                                        .rounding(Rounding::same(10.0))
+                                        .inner_margin(Margin::same(6.0))
+                                        .show(ui, |ui| {
+                                            ui.set_width(200.0);
+                                            let item = |ui: &mut Ui, label: &str, hint: &str, enabled: bool| -> bool {
+                                                let resp = ui.add_enabled(
+                                                    enabled,
+                                                    egui::Button::new(RichText::new(format!("{label:<22}{hint}")).font(egui::FontId::monospace(10.5)))
+                                                        .fill(Color32::TRANSPARENT)
+                                                        .stroke(Stroke::NONE)
+                                                        .min_size(Vec2::new(196.0, 24.0)),
+                                                );
+                                                resp.clicked()
+                                            };
+                                            if item(ui, "New File", "Ctrl+N", true) { self.show_miles = false; self.do_new(); }
+                                            if item(ui, "Open...", "Ctrl+O", true) { self.show_miles = false; self.do_open(); }
+                                            if item(ui, "Save", "Ctrl+S", true) { self.show_miles = false; self.do_save(false); }
+                                            if item(ui, "Save As...", "Ctrl+Shift+S", true) { self.show_miles = false; self.do_save(true); }
+                                            if item(ui, "Quick Snippets...", "", true) { self.show_miles = false; self.modal = Some(Modal::Snippets); }
+                                            ui.separator();
+                                            if item(ui, "Flash to XIAO", "", !self.flashing && !self.has_error()) { self.show_miles = false; self.do_flash(); }
+                                            if item(ui, "Build UF2", "Ctrl+B", !self.building) { self.show_miles = false; self.do_build(); }
+                                            if item(ui, "Boards & USB", "", true) { self.show_miles = false; self.spawn_board_scan(); self.modal = Some(Modal::Boards); }
+                                            if item(ui, "Serial Monitor", "", true) { self.show_miles = false; self.modal = Some(Modal::Serial); }
+                                            if item(ui, "Wipe / BOOTSEL", "", true) { self.show_miles = false; self.modal = Some(Modal::Wipe); }
+                                            ui.separator();
+                                            if item(ui, "Convert Arduino/C++", "", true) { self.show_miles = false; self.modal = Some(Modal::Convert); }
+                                            if item(ui, "Auto-Format Code", "", true) {
+                                                self.show_miles = false;
+                                                self.code = editor::format_code(&self.code);
+                                                self.dirty = true;
+                                                self.toast("Formatted code", LogKind::Ok, 1500);
+                                            }
+                                            if item(ui, "Export Console Log", "", true) { self.show_miles = false; self.do_save_logs(); }
+                                            if item(ui, "Functions & Aliases", "", true) { self.show_miles = false; self.modal = Some(Modal::Functions { search: String::new(), cat: "Easy".into() }); }
+                                            if item(ui, "Docs & Pinout", "", true) { self.show_miles = false; self.modal = Some(Modal::Docs { tab: "Pinout" }); }
+                                            if item(ui, "Shortcuts", "F1", true) { self.show_miles = false; self.modal = Some(Modal::Shortcuts); }
+                                        });
                                 });
-                        });
-                }
+                            if ctx.input(|i| i.pointer.any_pressed()) {
+                                if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                                    if !dd_resp.response.rect.contains(pos) && !menu_btn_rect.contains(pos) {
+                                        self.show_miles = false;
+                                    }
+                                }
+                            }
+                        }
             });
     }
 
@@ -2216,10 +2259,10 @@ impl WorkbenchApp {
                     ui.selectable_value(&mut self.i2s.wave, "saw", "Sawtooth (synth)");
                 });
             egui::ComboBox::from_id_salt("i2s_rate")
-                .selected_text(format!("{} kHz", self.i2s.rate / 1000))
+                .selected_text(format_rate_khz(self.i2s.rate))
                 .show_ui(ui, |ui| {
                     for rt in [16000u32, 22050, 44100, 48000] {
-                        ui.selectable_value(&mut self.i2s.rate, rt, format!("{} kHz", rt as f32 / 1000.0));
+                        ui.selectable_value(&mut self.i2s.rate, rt, format_rate_khz(rt));
                     }
                 });
         });
@@ -2468,6 +2511,8 @@ impl WorkbenchApp {
                     }
                 }
 
+                let ed_top_y = ui.cursor().top();
+                let ed_bottom_y = ed_top_y + ed_h;
                 ScrollArea::both().id_salt("editor_scroll").max_height(ed_h).auto_shrink([false, false]).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         // Line-number gutter with clickable breakpoint dots
@@ -2522,7 +2567,7 @@ impl WorkbenchApp {
                             self.cur_line = ln;
                             self.cur_col = col;
                             self.ac_cursor_char = ci;
-                            let galley_pos = out.response.rect.min + Vec2::new(6.0, 4.0);
+                            let galley_pos = out.galley_pos;
                             let c_rect = out.galley.pos_from_cursor(&range.primary);
                             let cp = Pos2::new(galley_pos.x + c_rect.min.x, galley_pos.y + c_rect.min.y);
                             caret_screen_pos = Some(cp);
@@ -2533,7 +2578,7 @@ impl WorkbenchApp {
                                     Align2::LEFT_TOP,
                                     gs,
                                     egui::FontId::monospace(font_size),
-                                    Color32::from_rgba_unmultiplied(147, 197, 253, 95),
+                                    Color32::from_rgba_unmultiplied(147, 197, 253, 108),
                                 );
                             }
                         }
@@ -2558,15 +2603,20 @@ impl WorkbenchApp {
                     });
                 });
 
-                // Floating autocomplete preference popup anchored beneath caret
+                // Floating autocomplete preference popup anchored beneath caret (flips above when near bottom!)
                 let _ = caret_screen_pos;
                 if ed_focused && self.ac_prefs.enabled && !self.ac_dismissed && !self.ac_items.is_empty() && self.modal.is_none() {
                     if let Some(anchor) = self.ac_caret_pos {
                         let items = self.ac_items.clone();
                         let sel_i = self.ac_sel.min(items.len() - 1);
                         let screen = ctx.screen_rect();
-                        let pop_x = anchor.x.clamp(12.0, (screen.right() - 330.0).max(12.0));
-                        let pop_y = anchor.y.clamp(56.0, (screen.bottom() - 210.0).max(56.0));
+                        let est_pop_h = (items.len() as f32 * 46.0 + 28.0).min(360.0);
+                        let pop_x = anchor.x.clamp(12.0, (screen.right() - 332.0).max(12.0));
+                        let pop_y = if anchor.y + est_pop_h > ed_bottom_y && anchor.y - row_h - est_pop_h - 4.0 >= ed_top_y {
+                            anchor.y - row_h - est_pop_h - 4.0
+                        } else {
+                            anchor.y.clamp(56.0, (screen.bottom() - est_pop_h - 8.0).max(56.0))
+                        };
                         let mut clicked_cand: Option<editor::AcCandidate> = None;
                         egui::Area::new(Id::new("ac_popup"))
                             .order(egui::Order::Foreground)
@@ -3180,12 +3230,23 @@ fn kv(ui: &mut Ui, k: &str, v: &str) {
     ui.separator();
 }
 
+fn format_rate_khz(rate: u32) -> String {
+    match rate {
+        16000 => "16 kHz".into(),
+        22050 => "22.05 kHz".into(),
+        44100 => "44.1 kHz".into(),
+        48000 => "48 kHz".into(),
+        other if other % 1000 == 0 => format!("{} kHz", other / 1000),
+        other => format!("{:.2} kHz", other as f32 / 1000.0),
+    }
+}
+
 // Tiny safe recursive-descent arithmetic evaluator for REPL (`2 + 3 * 4`).
 fn eval_math(src: &str) -> Option<f64> {
     let bytes: Vec<char> = src.chars().filter(|c| !c.is_whitespace()).collect();
     let mut pos = 0usize;
     let v = parse_expr(&bytes, &mut pos)?;
-    if pos == bytes.len() { Some(v) } else { None }
+    if pos == bytes.len() && v.is_finite() { Some(v) } else { None }
 }
 fn parse_expr(s: &[char], p: &mut usize) -> Option<f64> {
     let mut v = parse_term(s, p)?;
@@ -3201,6 +3262,9 @@ fn parse_term(s: &[char], p: &mut usize) -> Option<f64> {
     while *p < s.len() && (s[*p] == '*' || s[*p] == '/') {
         let op = s[*p]; *p += 1;
         let r = parse_factor(s, p)?;
+        if op == '/' && r.abs() < 1e-15 {
+            return None;
+        }
         v = if op == '*' { v * r } else { v / r };
     }
     Some(v)
@@ -3209,6 +3273,10 @@ fn parse_factor(s: &[char], p: &mut usize) -> Option<f64> {
     if *p < s.len() && s[*p] == '-' {
         *p += 1;
         return Some(-parse_factor(s, p)?);
+    }
+    if *p < s.len() && s[*p] == '+' {
+        *p += 1;
+        return parse_factor(s, p);
     }
     if *p < s.len() && s[*p] == '(' {
         *p += 1;
@@ -3221,4 +3289,26 @@ fn parse_factor(s: &[char], p: &mut usize) -> Option<f64> {
     if *p == start { return None; }
     let num: String = s[start..*p].iter().collect();
     num.parse::<f64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repl_math_handles_precedence_and_div_zero() {
+        assert_eq!(eval_math("2 + 3 * 4"), Some(14.0));
+        assert_eq!(eval_math("(10 - 2) / 4"), Some(2.0));
+        assert_eq!(eval_math("+7 - -3"), Some(10.0));
+        assert_eq!(eval_math("5 / 0"), None);
+        assert_eq!(eval_math("1 + "), None);
+    }
+
+    #[test]
+    fn i2s_rate_formats_precisely() {
+        assert_eq!(format_rate_khz(44100), "44.1 kHz");
+        assert_eq!(format_rate_khz(22050), "22.05 kHz");
+        assert_eq!(format_rate_khz(48000), "48 kHz");
+        assert_eq!(format_rate_khz(16000), "16 kHz");
+    }
 }
