@@ -4,15 +4,15 @@ use egui::{
     Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, TextStyle, Visuals,
 };
 
-pub const BG: Color32 = Color32::from_rgb(8, 9, 12);
-pub const PANEL: Color32 = Color32::from_rgb(16, 19, 25);
-pub const PANEL2: Color32 = Color32::from_rgb(20, 24, 32);
-pub const PANEL3: Color32 = Color32::from_rgb(26, 31, 41);
-pub const LINE: Color32 = Color32::from_rgb(35, 42, 54);
-pub const LINE_HI: Color32 = Color32::from_rgb(53, 64, 83);
-pub const TEXT: Color32 = Color32::from_rgb(230, 236, 244);
-pub const DIM: Color32 = Color32::from_rgb(143, 155, 174);
-pub const MUTE: Color32 = Color32::from_rgb(93, 105, 124);
+pub const BG: Color32 = Color32::from_rgb(9, 12, 17);
+pub const PANEL: Color32 = Color32::from_rgb(15, 19, 27);
+pub const PANEL2: Color32 = Color32::from_rgb(21, 26, 36);
+pub const PANEL3: Color32 = Color32::from_rgb(28, 35, 48);
+pub const LINE: Color32 = Color32::from_rgb(35, 43, 58);
+pub const LINE_HI: Color32 = Color32::from_rgb(54, 67, 90);
+pub const TEXT: Color32 = Color32::from_rgb(232, 238, 246);
+pub const DIM: Color32 = Color32::from_rgb(148, 160, 180);
+pub const MUTE: Color32 = Color32::from_rgb(96, 109, 130);
 pub const ICE: Color32 = Color32::from_rgb(147, 197, 253);
 pub const SAGE: Color32 = Color32::from_rgb(134, 239, 172);
 pub const AMBER: Color32 = Color32::from_rgb(226, 192, 141);
@@ -62,13 +62,13 @@ pub fn install_fonts_and_style(ctx: &egui::Context) {
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(6.0, 5.0);
-    style.spacing.button_padding = egui::vec2(9.0, 4.0);
-    style.spacing.window_margin = egui::Margin::same(12.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.5);
+    style.spacing.window_margin = egui::Margin::same(14.0);
     style.spacing.slider_width = 160.0;
-    style.text_styles.insert(TextStyle::Body, FontId::proportional(12.0));
-    style.text_styles.insert(TextStyle::Button, FontId::proportional(11.5));
-    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(11.5));
-    style.text_styles.insert(TextStyle::Small, FontId::monospace(10.0));
+    style.text_styles.insert(TextStyle::Body, FontId::proportional(12.2));
+    style.text_styles.insert(TextStyle::Button, FontId::proportional(11.4));
+    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(11.4));
+    style.text_styles.insert(TextStyle::Small, FontId::monospace(9.8));
     style.text_styles.insert(TextStyle::Heading, display_font(15.0));
 
     let mut v = Visuals::dark();

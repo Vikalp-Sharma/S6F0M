@@ -53,7 +53,7 @@ fn is_fog_name(w: &str) -> bool {
     matches!(w, "Halo" | "Beacon" | "Npxlm" | "Thermo")
 }
 
-pub fn highlight_job(text: &str, font_size: f32, err_line: u32, cur_line: usize) -> LayoutJob {
+pub fn highlight_job(text: &str, font_size: f32, _err_line: u32, _cur_line: usize) -> LayoutJob {
     let mut job = LayoutJob::default();
     let font = FontId::monospace(font_size);
     let make_fmt = |color: Color32, line_bg: Color32| TextFormat {
@@ -65,14 +65,8 @@ pub fn highlight_job(text: &str, font_size: f32, err_line: u32, cur_line: usize)
 
     let total_lines = text.split('\n').count();
     for (idx, line) in text.split('\n').enumerate() {
-        let ln = idx + 1;
-        let line_bg = if err_line == ln as u32 {
-            Color32::from_rgb(48, 19, 23)
-        } else if cur_line == ln {
-            Color32::from_rgb(15, 21, 31)
-        } else {
-            Color32::TRANSPARENT
-        };
+        let _ln = idx + 1;
+        let line_bg = Color32::TRANSPARENT;
         let bytes = line.as_bytes();
         let n = bytes.len();
         let mut i = 0;

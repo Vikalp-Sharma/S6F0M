@@ -782,21 +782,36 @@ pub fn render_xiao_stage(
     let mut actions = Vec::new();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
 
-    // Machined dark chamber background
+    // Machined dark studio display bay background with delicate reticle dot grid
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(7, 9, 13));
+    painter.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(8, 11, 16));
+    let step = 22.0_f32;
+    let mut gy = rect.top() + 14.0;
+    while gy < rect.bottom() - 8.0 {
+        let mut gx = rect.left() + 14.0;
+        while gx < rect.right() - 8.0 {
+            let dist = Pos2::new(gx, gy).distance(rect.center());
+            let max_d = rect.width().max(rect.height()) * 0.56;
+            let falloff = (1.0 - dist / max_d).clamp(0.0, 1.0);
+            if falloff > 0.08 {
+                painter.circle_filled(Pos2::new(gx, gy), 0.9, Color32::from_rgba_unmultiplied(147, 197, 253, (28.0 * falloff) as u8));
+            }
+            gx += step;
+        }
+        gy += step;
+    }
     let neo_sum = neo[0] as u16 + neo[1] as u16 + neo[2] as u16;
     let rgb_sum = rgb[0] as u16 + rgb[1] as u16 + rgb[2] as u16;
-    // Ambient chamber aura
+    // Ambient chamber studio aura
     let aura_col = if neo_sum > 8 {
-        Color32::from_rgba_unmultiplied(neo[0], neo[1], neo[2], 22)
+        Color32::from_rgba_unmultiplied(neo[0], neo[1], neo[2], 26)
     } else if rgb_sum > 8 {
-        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 18)
+        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], 22)
     } else {
-        Color32::from_rgba_unmultiplied(110, 145, 200, 12)
+        Color32::from_rgba_unmultiplied(110, 150, 210, 15)
     };
-    for k in (1..=4).rev() {
-        let rad = rect.height().min(rect.width()) * (0.14 + k as f32 * 0.11);
+    for k in (1..=5).rev() {
+        let rad = rect.height().min(rect.width()) * (0.12 + k as f32 * 0.105);
         painter.circle_filled(rect.center(), rad, Color32::from_rgba_unmultiplied(aura_col.r(), aura_col.g(), aura_col.b(), (aura_col.a() / k).max(2)));
     }
     // Soft grounded shadow below the floating slab

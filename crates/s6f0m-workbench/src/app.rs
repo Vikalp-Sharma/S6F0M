@@ -359,8 +359,8 @@ impl WorkbenchApp {
             modal: None,
             toasts: Vec::new(),
             show_miles: false,
-            right_w: 484.0,
-            console_h: 178.0,
+            right_w: 486.0,
+            console_h: 156.0,
         };
 
         app.log(format!("S6F0M Workbench v{} · 100% Pure Rust (eframe + glow OpenGL 3D)", data::VERSION), LogKind::Sys);
@@ -1377,33 +1377,41 @@ impl WorkbenchApp {
     // ------------------------------------------------------------------ Top Command Bar
     fn draw_topbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
-            .exact_height(50.0)
-            .frame(Frame::none().fill(Color32::from_rgb(17, 21, 28)).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(12.0, 6.0)))
+            .exact_height(54.0)
+            .frame(Frame::none().fill(Color32::from_rgb(16, 20, 28)).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(14.0, 7.0)))
             .show(ctx, |ui| {
-                // Machined subtle top highlight
+                // Machined top specular highlight + subtle bottom hairline
                 let r = ui.max_rect();
-                ui.painter().line_segment([Pos2::new(r.left(), r.top() - 5.0), Pos2::new(r.right(), r.top() - 5.0)], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)));
+                ui.painter().line_segment([Pos2::new(r.left() - 14.0, r.top() - 6.0), Pos2::new(r.right() + 14.0, r.top() - 6.0)], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)));
 
                 let mut menu_btn_rect = Rect::NOTHING;
                 ui.horizontal_centered(|ui| {
-                    // Brand
+                    // Brand with subtle metallic emblem ring
                     if let Some(tex) = &self.emblem {
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(30.0)).rounding(Rounding::same(8.0)));
+                        Frame::none()
+                            .fill(Color32::from_rgb(10, 13, 19))
+                            .stroke(Stroke::new(1.0_f32, LINE_HI))
+                            .rounding(Rounding::same(9.0))
+                            .inner_margin(Margin::same(2.0))
+                            .show(ui, |ui| {
+                                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(28.0)).rounding(Rounding::same(7.0)));
+                            });
                     }
+                    ui.add_space(2.0);
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.spacing_mut().item_spacing.y = 1.0;
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("S6F0M").font(theme::display_font(15.5)).color(TEXT));
+                            ui.label(RichText::new("S6F0M").font(theme::display_font(16.0)).color(Color32::from_rgb(242, 246, 252)));
                             Frame::none()
-                                .fill(PANEL3)
-                                .stroke(Stroke::new(1.0_f32, LINE_HI))
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin::symmetric(5.0, 1.0))
+                                .fill(Color32::from_rgb(24, 34, 50))
+                                .stroke(Stroke::new(1.0_f32, ICE.linear_multiply(0.38)))
+                                .rounding(Rounding::same(99.0))
+                                .inner_margin(Margin::symmetric(6.0, 1.0))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new(format!("v{}", data::VERSION)).font(egui::FontId::monospace(9.5)).color(ICE));
+                                    ui.label(RichText::new(format!("v{}", data::VERSION)).font(theme::mono_bold(9.0)).color(ICE));
                                 });
                         });
-                        ui.label(RichText::new("XIAO RP2040 · PURE RUST · GL 3D").font(egui::FontId::monospace(8.5)).color(MUTE));
+                        ui.label(RichText::new("XIAO RP2040 · Hardware Studio").font(egui::FontId::proportional(9.6)).color(MUTE));
                     });
 
                     ui.add_space(6.0);
@@ -1578,97 +1586,162 @@ impl WorkbenchApp {
 
     // ------------------------------------------------------------------ Bottom Console Panel
     fn draw_console(&mut self, ctx: &egui::Context) {
+        let max_console_h = (ctx.screen_rect().height() * 0.48).clamp(140.0, 420.0);
+        self.console_h = self.console_h.clamp(112.0, max_console_h);
         egui::TopBottomPanel::bottom("console")
-            .resizable(true)
-            .default_height(self.console_h)
-            .height_range(110.0..=420.0)
+            .exact_height(self.console_h)
+            .resizable(false)
             .frame(Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)))
             .show(ctx, |ui| {
-                // Header
+                ui.spacing_mut().item_spacing.y = 0.0;
+
+                // Explicit top-edge vertical drag handle (zero auto-grow feedback loop!)
+                let (h_rect, h_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
+                let active_drag = h_resp.dragged();
+                let hover_drag = h_resp.hovered();
+                if hover_drag || active_drag {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                if active_drag {
+                    self.console_h = (self.console_h - h_resp.drag_delta().y).clamp(112.0, max_console_h);
+                    ctx.request_repaint();
+                }
+                let bar_col = if active_drag {
+                    ICE
+                } else if hover_drag {
+                    LINE_HI
+                } else {
+                    LINE
+                };
+                ui.painter().rect_filled(h_rect, Rounding::ZERO, bar_col);
+
+                // Header with pill filter chips and live error badge
                 Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("CONSOLE").font(theme::mono_bold(10.0)).color(MUTE));
-                        for (f, lbl) in [
-                            (LogFilter::All, "All"),
-                            (LogFilter::Out, "Out"),
-                            (LogFilter::Hw, "HW"),
-                            (LogFilter::Sys, "USB/Sys"),
-                            (LogFilter::Err, "Err"),
-                        ] {
-                            let active = self.log_filter == f;
-                            if ui.selectable_label(active, RichText::new(lbl).font(egui::FontId::monospace(10.0))).clicked() {
-                                self.log_filter = f;
-                            }
-                        }
+                        ui.label(RichText::new("CONSOLE").font(theme::mono_bold(9.6)).color(MUTE));
+                        ui.add_space(4.0);
+                        let err_n = self.logs.iter().filter(|e| e.kind == LogKind::Err).count();
+                        Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(6.0)).inner_margin(Margin::same(2.0)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for (f, lbl) in [
+                                    (LogFilter::All, "All".to_string()),
+                                    (LogFilter::Out, "Out".to_string()),
+                                    (LogFilter::Hw, "HW".to_string()),
+                                    (LogFilter::Sys, "Sys".to_string()),
+                                    (LogFilter::Err, if err_n > 0 { format!("Err {err_n}") } else { "Err".to_string() }),
+                                ] {
+                                    let active = self.log_filter == f;
+                                    let fg = if f == LogFilter::Err && err_n > 0 {
+                                        CORAL
+                                    } else if active {
+                                        TEXT
+                                    } else {
+                                        DIM
+                                    };
+                                    if ui.add(
+                                        egui::Button::new(RichText::new(lbl).font(egui::FontId::monospace(9.6)).color(fg))
+                                            .fill(if active { PANEL3 } else { Color32::TRANSPARENT })
+                                            .stroke(Stroke::new(1.0_f32, if active { LINE_HI } else { Color32::TRANSPARENT }))
+                                            .rounding(Rounding::same(4.0))
+                                            .min_size(Vec2::new(34.0, 19.0)),
+                                    ).clicked() {
+                                        self.log_filter = f;
+                                    }
+                                }
+                            });
+                        });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Clear").clicked() { self.logs.clear(); }
                             if ui.small_button("Save").clicked() { self.do_save_logs(); }
-                            if ui.selectable_label(self.log_ts, RichText::new("Time").font(egui::FontId::monospace(10.0))).clicked() {
+                            if ui.selectable_label(self.log_ts, RichText::new("Time").font(egui::FontId::monospace(9.6))).clicked() {
                                 self.log_ts = !self.log_ts;
                             }
-                            ui.add(TextEdit::singleline(&mut self.log_search).hint_text("Filter log...").desired_width(120.0).font(egui::FontId::monospace(10.5)));
+                            Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(6.0)).inner_margin(Margin::symmetric(6.0, 2.0)).show(ui, |ui| {
+                                ui.add(TextEdit::singleline(&mut self.log_search).hint_text("Filter log...").desired_width(126.0).font(egui::FontId::monospace(10.0)).frame(false));
+                            });
                         });
                     });
                 });
 
-                // REPL bar fixed at bottom
-                let repl_h = 30.0;
-                let log_h = (ui.available_height() - repl_h).max(40.0);
-                ScrollArea::vertical()
-                    .id_salt("log_scroll")
-                    .max_height(log_h)
-                    .stick_to_bottom(self.log_scroll_bottom)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let needle = self.log_search.trim().to_ascii_lowercase();
-                        Frame::none().inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
-                            for e in &self.logs {
-                                let match_filter = match self.log_filter {
-                                    LogFilter::All => true,
-                                    LogFilter::Out => e.kind == LogKind::Out,
-                                    LogFilter::Hw => e.kind == LogKind::Hw,
-                                    LogFilter::Sys => matches!(e.kind, LogKind::Sys | LogKind::Ok | LogKind::Warn),
-                                    LogFilter::Err => e.kind == LogKind::Err,
-                                };
-                                if !match_filter { continue; }
-                                if !needle.is_empty() && !e.text.to_ascii_lowercase().contains(&needle) { continue; }
-                                let col = match e.kind {
-                                    LogKind::Out => TEXT,
-                                    LogKind::Hw => HW_TEXT,
-                                    LogKind::Sys => ICE,
-                                    LogKind::Ok => SAGE,
-                                    LogKind::Warn => AMBER,
-                                    LogKind::Err => CORAL,
-                                };
-                                ui.horizontal_wrapped(|ui| {
-                                    if self.log_ts {
-                                        ui.label(RichText::new(&e.ts).font(egui::FontId::monospace(10.0)).color(MUTE));
+                // Pin REPL bar cleanly to the bottom first so ScrollArea fills exact remainder
+                let repl_h = 38.0;
+                let log_h = (ui.available_height() - repl_h).max(24.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), log_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("log_scroll")
+                            .max_height(log_h)
+                            .stick_to_bottom(self.log_scroll_bottom)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let needle = self.log_search.trim().to_ascii_lowercase();
+                                Frame::none().inner_margin(Margin::symmetric(12.0, 6.0)).show(ui, |ui| {
+                                    for e in &self.logs {
+                                        let match_filter = match self.log_filter {
+                                            LogFilter::All => true,
+                                            LogFilter::Out => e.kind == LogKind::Out,
+                                            LogFilter::Hw => e.kind == LogKind::Hw,
+                                            LogFilter::Sys => matches!(e.kind, LogKind::Sys | LogKind::Ok | LogKind::Warn),
+                                            LogFilter::Err => e.kind == LogKind::Err,
+                                        };
+                                        if !match_filter { continue; }
+                                        if !needle.is_empty() && !e.text.to_ascii_lowercase().contains(&needle) { continue; }
+                                        let col = match e.kind {
+                                            LogKind::Out => TEXT,
+                                            LogKind::Hw => HW_TEXT,
+                                            LogKind::Sys => ICE,
+                                            LogKind::Ok => SAGE,
+                                            LogKind::Warn => AMBER,
+                                            LogKind::Err => CORAL,
+                                        };
+                                        ui.horizontal_wrapped(|ui| {
+                                            if self.log_ts {
+                                                ui.label(RichText::new(&e.ts).font(egui::FontId::monospace(9.8)).color(MUTE));
+                                            }
+                                            ui.label(RichText::new(&e.text).font(egui::FontId::monospace(10.9)).color(col));
+                                        });
                                     }
-                                    ui.label(RichText::new(&e.text).font(egui::FontId::monospace(11.0)).color(col));
                                 });
-                            }
-                        });
-                    });
+                            });
+                    },
+                );
                 self.log_scroll_bottom = false;
 
-                Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 3.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("s6f>").font(theme::mono_bold(11.0)).color(ICE));
-                        let resp = ui.add(
-                            TextEdit::singleline(&mut self.repl_input)
-                                .hint_text("help, run, info, rgb 0 255 255, neo 255 80 0, resume, boards, or math...")
-                                .desired_width(ui.available_width() - 56.0)
-                                .font(egui::FontId::monospace(11.2))
-                                .frame(false),
-                        );
-                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if enter || ui.small_button("Send").clicked() {
-                            self.eval_repl();
-                            resp.request_focus();
-                        }
-                    });
-                });
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), repl_h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
+                            Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE_HI)).rounding(Rounding::same(6.0)).inner_margin(Margin::symmetric(8.0, 3.0)).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("s6f>").font(theme::mono_bold(10.8)).color(ICE));
+                                    let resp = ui.add(
+                                        TextEdit::singleline(&mut self.repl_input)
+                                            .hint_text("help, run, examples, info, rgb R G B, neo R G B, resume, boards, or math...")
+                                            .desired_width((ui.available_width() - 62.0).max(120.0))
+                                            .font(egui::FontId::monospace(10.9))
+                                            .frame(false),
+                                    );
+                                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                    if enter || ui.add(
+                                        egui::Button::new(RichText::new("Send").font(theme::mono_bold(9.8)).color(ICE))
+                                            .fill(PANEL2)
+                                            .stroke(Stroke::new(1.0_f32, ICE.linear_multiply(0.4)))
+                                            .rounding(Rounding::same(4.0))
+                                            .min_size(Vec2::new(48.0, 20.0)),
+                                    ).clicked() {
+                                        self.eval_repl();
+                                        resp.request_focus();
+                                    }
+                                });
+                            });
+                        });
+                    },
+                );
             });
     }
 
@@ -1678,80 +1751,139 @@ impl WorkbenchApp {
             return;
         }
         egui::SidePanel::left("explorer")
-            .exact_width(188.0)
+            .exact_width(204.0)
             .resizable(false)
             .frame(Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)))
             .show(ctx, |ui| {
-                Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(9.0, 5.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("WORKSPACE").font(theme::mono_bold(9.8)).color(MUTE));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Open").clicked() { self.do_open(); }
-                            if ui.small_button("+ New").clicked() { self.do_new(); }
-                        });
+                Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
+                    ui.label(RichText::new("WORKSPACE").font(theme::mono_bold(9.4)).color(MUTE));
+                    ui.add_space(4.0);
+                    ui.columns(2, |cols| {
+                        if cols[0].add(
+                            egui::Button::new(RichText::new("+ New").font(theme::mono_bold(10.2)).color(TEXT))
+                                .fill(PANEL3)
+                                .stroke(Stroke::new(1.0_f32, LINE_HI))
+                                .min_size(Vec2::new(cols[0].available_width(), 24.0)),
+                        ).clicked() {
+                            self.do_new();
+                        }
+                        if cols[1].add(
+                            egui::Button::new(RichText::new("Open").font(theme::mono_bold(10.2)).color(DIM))
+                                .fill(BG)
+                                .stroke(Stroke::new(1.0_f32, LINE))
+                                .min_size(Vec2::new(cols[1].available_width(), 24.0)),
+                        ).clicked() {
+                            self.do_open();
+                        }
                     });
                 });
-                ScrollArea::vertical().id_salt("exp_scroll").show(ui, |ui| {
-                    Frame::none().inner_margin(Margin::symmetric(8.0, 8.0)).show(ui, |ui| {
+                let foot_h = 28.0;
+                ScrollArea::vertical().id_salt("exp_scroll").max_height((ui.available_height() - foot_h).max(80.0)).show(ui, |ui| {
+                    Frame::none().inner_margin(Margin::symmetric(9.0, 10.0)).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("EXAMPLES").font(theme::mono_bold(9.3)).color(MUTE));
-                            ui.label(RichText::new(format!("{}", EXAMPLES.len())).font(egui::FontId::monospace(9.0)).color(ICE));
+                            ui.label(RichText::new("EXAMPLES").font(theme::mono_bold(9.2)).color(MUTE));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                Frame::none().fill(PANEL3).rounding(Rounding::same(99.0)).inner_margin(Margin::symmetric(5.0, 1.0)).show(ui, |ui| {
+                                    ui.label(RichText::new(format!("{}", EXAMPLES.len())).font(egui::FontId::monospace(8.6)).color(ICE));
+                                });
+                            });
                         });
-                        ui.add_space(3.0);
+                        ui.add_space(4.0);
                         for (i, ex) in EXAMPLES.iter().enumerate() {
                             let active = self.name == ex.file;
-                            let fill = if active { Color32::from_rgb(26, 36, 52) } else { Color32::TRANSPARENT };
-                            let stroke = if active { Stroke::new(1.0_f32, ICE.linear_multiply(0.55)) } else { Stroke::NONE };
+                            let tag_col = match ex.tag {
+                                "PWM" => ICE,
+                                "FOG" => Color32::from_rgb(103, 232, 249),
+                                "GPIO" => SAGE,
+                                "EASY" => EMERALD,
+                                "ADC" => AMBER,
+                                "PIO" => VIOLET,
+                                "I2C" => GOLD,
+                                _ => DIM,
+                            };
+                            let fill = if active { Color32::from_rgb(24, 34, 50) } else { Color32::TRANSPARENT };
+                            let stroke = if active { Stroke::new(1.0_f32, ICE.linear_multiply(0.5)) } else { Stroke::NONE };
                             let resp = Frame::none()
                                 .fill(fill)
                                 .stroke(stroke)
                                 .rounding(Rounding::same(6.0))
-                                .inner_margin(Margin::symmetric(7.0, 4.0))
+                                .inner_margin(Margin::symmetric(7.0, 4.5))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(ex.file).font(egui::FontId::monospace(11.0)).color(if active { TEXT } else { DIM }));
+                                        let (bar_r, _) = ui.allocate_exact_size(Vec2::new(3.0, 12.0), Sense::hover());
+                                        ui.painter().rect_filled(bar_r, Rounding::same(2.0), if active { ICE } else { tag_col.linear_multiply(0.55) });
+                                        ui.label(RichText::new(ex.file).font(egui::FontId::monospace(10.8)).color(if active { Color32::WHITE } else { DIM }));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(RichText::new(ex.tag).font(egui::FontId::monospace(8.5)).color(MUTE));
+                                            Frame::none().fill(tag_col.linear_multiply(0.14)).rounding(Rounding::same(4.0)).inner_margin(Margin::symmetric(4.0, 1.0)).show(ui, |ui| {
+                                                ui.label(RichText::new(ex.tag).font(theme::mono_bold(7.8)).color(tag_col));
+                                            });
                                         });
                                     });
                                 })
                                 .response
                                 .interact(Sense::click())
                                 .on_hover_text(ex.desc);
+                            if resp.hovered() && !active {
+                                ui.painter().rect_stroke(resp.rect, Rounding::same(6.0), Stroke::new(1.0_f32, LINE));
+                            }
                             if resp.clicked() {
                                 self.load_example(i);
                             }
                         }
 
-                        ui.add_space(12.0);
+                        ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("FOG LIBRARIES").font(theme::mono_bold(9.3)).color(MUTE));
-                            ui.label(RichText::new(format!("{}", self.fogs.len())).font(egui::FontId::monospace(9.0)).color(ICE));
+                            ui.label(RichText::new("FOG LIBRARIES").font(theme::mono_bold(9.2)).color(MUTE));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                Frame::none().fill(PANEL3).rounding(Rounding::same(99.0)).inner_margin(Margin::symmetric(5.0, 1.0)).show(ui, |ui| {
+                                    ui.label(RichText::new(format!("{}", self.fogs.len())).font(egui::FontId::monospace(8.6)).color(Color32::from_rgb(103, 232, 249)));
+                                });
+                            });
                         });
-                        ui.add_space(3.0);
+                        ui.add_space(4.0);
                         let fogs_clone = self.fogs.clone();
                         for f in fogs_clone {
                             let resp = Frame::none()
                                 .fill(Color32::TRANSPARENT)
                                 .rounding(Rounding::same(6.0))
-                                .inner_margin(Margin::symmetric(7.0, 4.0))
+                                .inner_margin(Margin::symmetric(7.0, 4.5))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("{}.fog", f.name)).font(egui::FontId::monospace(11.0)).color(DIM));
+                                        let (bar_r, _) = ui.allocate_exact_size(Vec2::new(3.0, 12.0), Sense::hover());
+                                        ui.painter().rect_filled(bar_r, Rounding::same(2.0), Color32::from_rgba_unmultiplied(103, 232, 249, 130));
+                                        ui.label(RichText::new(format!("{}.fog", f.name)).font(egui::FontId::monospace(10.8)).color(DIM));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(RichText::new(format!("{}", f.crafts)).font(egui::FontId::monospace(8.5)).color(MUTE));
+                                            ui.label(RichText::new(format!("{} fn", f.crafts)).font(egui::FontId::monospace(8.2)).color(MUTE));
                                         });
                                     });
                                 })
                                 .response
                                 .interact(Sense::click())
                                 .on_hover_text(&f.desc);
+                            if resp.hovered() {
+                                ui.painter().rect_stroke(resp.rect, Rounding::same(6.0), Stroke::new(1.0_f32, LINE));
+                            }
                             if resp.clicked() {
                                 self.modal = Some(Modal::FogView(f));
                             }
                         }
+                    });
+                });
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 5.0)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let (dot_col, txt) = if self.path.is_some() {
+                            (EMERALD, "Saved project reloads")
+                        } else {
+                            (MUTE, "Saved-only reload")
+                        };
+                        ui.horizontal(|ui| {
+                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 2.8, dot_col);
+                            ui.label(RichText::new(txt).font(egui::FontId::proportional(9.6)).color(MUTE));
+                        });
                     });
                 });
             });
@@ -1768,30 +1900,35 @@ impl WorkbenchApp {
                 // Board header
                 let rgb = self.current_rgb255();
                 let neo = self.lights.neo_rgb;
-                Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(8.0, 5.0)).show(ui, |ui| {
+                Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 5.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(RichText::new("XIAO").font(theme::mono_bold(10.0)).color(MUTE));
+                        ui.label(RichText::new("XIAO").font(theme::mono_bold(9.8)).color(MUTE));
                         led_chip(ui, rgb, &format!("RGB {}·{}·{}", self.lights.rgb_pct[0].round() as u8, self.lights.rgb_pct[1].round() as u8, self.lights.rgb_pct[2].round() as u8));
                         led_chip(ui, neo, &format!("NEO {}·{}·{}", neo[0], neo[1], neo[2]));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for (preset, lbl, w) in [
-                                (BoardViewPreset::Side, "Side", 34.0),
-                                (BoardViewPreset::Back, "Back", 36.0),
-                                (BoardViewPreset::Front, "Front", 38.0),
-                                (BoardViewPreset::Tilt, "3D", 28.0),
-                            ] {
-                                let act = self.xiao3d.view == preset;
-                                if ui.add(
-                                    egui::Button::new(RichText::new(lbl).font(egui::FontId::monospace(9.4)).color(if act { TEXT } else { DIM }))
-                                        .fill(if act { PANEL3 } else { Color32::TRANSPARENT })
-                                        .stroke(Stroke::new(1.0_f32, if act { LINE_HI } else { Color32::TRANSPARENT }))
-                                        .min_size(Vec2::new(w, 20.0)),
-                                ).clicked() {
-                                    self.xiao3d.set_preset(preset);
-                                }
-                            }
+                            Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(6.0)).inner_margin(Margin::same(2.0)).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 1.0;
+                                    for (preset, lbl, w) in [
+                                        (BoardViewPreset::Side, "Side", 34.0),
+                                        (BoardViewPreset::Back, "Back", 36.0),
+                                        (BoardViewPreset::Front, "Front", 38.0),
+                                        (BoardViewPreset::Tilt, "3D", 28.0),
+                                    ] {
+                                        let act = self.xiao3d.view == preset;
+                                        if ui.add(
+                                            egui::Button::new(RichText::new(lbl).font(egui::FontId::monospace(9.2)).color(if act { Color32::WHITE } else { DIM }))
+                                                .fill(if act { PANEL3 } else { Color32::TRANSPARENT })
+                                                .stroke(Stroke::new(1.0_f32, if act { LINE_HI } else { Color32::TRANSPARENT }))
+                                                .rounding(Rounding::same(4.0))
+                                                .min_size(Vec2::new(w, 19.0)),
+                                        ).clicked() {
+                                            self.xiao3d.set_preset(preset);
+                                        }
+                                    }
+                                });
+                            });
                         });
                     });
                 });
@@ -1958,7 +2095,7 @@ impl WorkbenchApp {
         });
 
         ui.add_space(7.0);
-        // Skeuomorphic gradient sliders for Hue (rainbow), Sat, and Light
+        // Skeuomorphic gradient sliders wrapped in recessed studio card
         let mut changed = false;
         let hue_stops: Vec<Color32> = (0..=12)
             .map(|i| {
@@ -1974,45 +2111,55 @@ impl WorkbenchApp {
         let hue_lbl = format!("{}°", self.light_hue.round() as i32);
         let sat_lbl = format!("{}%", self.light_sat.round() as i32);
         let lit_lbl = format!("{}%", self.light_bright.round() as i32);
-        if gradient_slider(ui, "Hue", &mut self.light_hue, 0.0..=359.0, &hue_lbl, &hue_stops, pure_hue) {
-            changed = true;
-        }
-        if gradient_slider(ui, "Sat", &mut self.light_sat, 0.0..=100.0, &sat_lbl, &sat_stops, Color32::from_rgb((sr * 255.0) as u8, (sg * 255.0) as u8, (sb * 255.0) as u8)) {
-            changed = true;
-        }
-        let [lr, lg, lb] = theme::hsv_to_rgb(self.light_hue, self.light_sat / 100.0, self.light_bright / 100.0);
-        if gradient_slider(ui, "Light", &mut self.light_bright, 0.0..=100.0, &lit_lbl, &light_stops, Color32::from_rgb((lr * 255.0) as u8, (lg * 255.0) as u8, (lb * 255.0) as u8)) {
-            changed = true;
-        }
+        Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(9.0)).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.0;
+            if gradient_slider(ui, "Hue", &mut self.light_hue, 0.0..=359.0, &hue_lbl, &hue_stops, pure_hue) {
+                changed = true;
+            }
+            if gradient_slider(ui, "Sat", &mut self.light_sat, 0.0..=100.0, &sat_lbl, &sat_stops, Color32::from_rgb((sr * 255.0) as u8, (sg * 255.0) as u8, (sb * 255.0) as u8)) {
+                changed = true;
+            }
+            let [lr, lg, lb] = theme::hsv_to_rgb(self.light_hue, self.light_sat / 100.0, self.light_bright / 100.0);
+            if gradient_slider(ui, "Light", &mut self.light_bright, 0.0..=100.0, &lit_lbl, &light_stops, Color32::from_rgb((lr * 255.0) as u8, (lg * 255.0) as u8, (lb * 255.0) as u8)) {
+                changed = true;
+            }
+        });
         if changed {
             self.queue_light_apply();
         }
 
-        ui.add_space(5.0);
-        // 8 preset buttons in 4x2 grid
-        egui::Grid::new("np_presets").spacing(Vec2::splat(5.0)).show(ui, |ui| {
-            for (i, c) in NPXLM_COLORS.iter().enumerate() {
-                let col = Color32::from_rgb(c.rgb[0], c.rgb[1], c.rgb[2]);
-                let resp = ui.add(
-                    egui::Button::new(RichText::new(format!("   {}", c.name)).font(egui::FontId::monospace(10.0)).color(TEXT))
-                        .fill(PANEL2)
-                        .stroke(Stroke::new(1.0_f32, LINE))
-                        .min_size(Vec2::new(98.0, 24.0)),
-                );
-                // Small jewel color dot (single crisp painted dot)
-                let dot_p = resp.rect.left_center() + Vec2::new(14.0, 0.0);
-                ui.painter().circle_filled(dot_p, 4.0, col);
-                if resp.clicked() {
-                    self.light_hue = c.hue;
-                    self.light_sat = c.sat;
-                    self.light_bright = c.bright;
-                    self.queue_light_apply();
+        ui.add_space(7.0);
+        // Full-width balanced 4x2 jewel swatch grid with active ring
+        for row in 0..2 {
+            ui.columns(4, |cols| {
+                for k in 0..4 {
+                    let c = &NPXLM_COLORS[row * 4 + k];
+                    let col = Color32::from_rgb(c.rgb[0], c.rgb[1], c.rgb[2]);
+                    let selected = (self.light_hue - c.hue).abs() < 4.0 && (self.light_sat - c.sat).abs() < 8.0 && (self.light_bright - c.bright).abs() < 8.0;
+                    let resp = cols[k].add(
+                        egui::Button::new(RichText::new(format!("   {}", c.name)).font(egui::FontId::monospace(10.0)).color(if selected { Color32::WHITE } else { TEXT }))
+                            .fill(if selected { PANEL3 } else { PANEL2 })
+                            .stroke(Stroke::new(1.0_f32, if selected { col.linear_multiply(0.85) } else { LINE }))
+                            .rounding(Rounding::same(6.0))
+                            .min_size(Vec2::new(cols[k].available_width(), 26.0)),
+                    );
+                    let dot_p = resp.rect.left_center() + Vec2::new(13.0, 0.0);
+                    if selected {
+                        cols[k].painter().circle_filled(dot_p, 6.2, col.linear_multiply(0.35));
+                    }
+                    cols[k].painter().circle_filled(dot_p, 3.9, col);
+                    if resp.clicked() {
+                        self.light_hue = c.hue;
+                        self.light_sat = c.sat;
+                        self.light_bright = c.bright;
+                        self.queue_light_apply();
+                    }
                 }
-                if i == 3 {
-                    ui.end_row();
-                }
+            });
+            if row == 0 {
+                ui.add_space(4.0);
             }
-        });
+        }
 
         ui.add_space(6.0);
         let [rf, gf, bf] = theme::hsv_to_rgb(self.light_hue, self.light_sat / 100.0, self.light_bright / 100.0);
@@ -2160,37 +2307,46 @@ impl WorkbenchApp {
         if req_all_off { self.release_all_pins(); }
         if let Some((m, mv)) = req_mode { self.set_pin_mode(&sel, m, mv); }
 
-        ui.add_space(6.0);
-        egui::Grid::new("pins_tbl").striped(true).spacing(Vec2::new(14.0, 3.0)).show(ui, |ui| {
-            for h in ["PIN", "GPIO", "MODE", "VALUE"] {
-                ui.label(RichText::new(h).font(theme::mono_bold(9.2)).color(MUTE));
-            }
-            ui.end_row();
-            let owned = self.i2s_owned_pins();
-            let sim_by: HashMap<&str, &PinSimRow> = self.pins_sim.iter().map(|p| (p.name.as_str(), p)).collect();
-            for &name in PIN_ORDER {
-                let c = self.pin_ctrl.get(name);
-                let sp = sim_by.get(name).copied();
-                let ir = owned.get(name).copied();
-                let gpio = data::pin_meta(name).map(|m| m.gpio).unwrap_or("");
-                let dir = if let Some(r) = ir { format!("I2S · {r}") }
-                    else if c.map(|x| x.mode == 1).unwrap_or(false) { "IN (LIVE)".into() }
-                    else if c.map(|x| x.mode == 2).unwrap_or(false) { "OUT (LIVE)".into() }
-                    else { sp.map(|x| x.dir.clone()).unwrap_or_else(|| "HI-Z".into()) };
-                let val = if ir.is_some() { "LOCK".into() }
-                    else if let Some(x) = c.filter(|x| x.mode == 1) { if x.in_mv >= 0 { format!("{:.2}V", x.in_mv as f32 / 1000.0) } else if x.in_val { "HIGH".into() } else { "LOW".into() } }
-                    else if let Some(x) = c.filter(|x| x.mode == 2) { format!("{:.2}V", x.mv as f32 / 1000.0) }
-                    else { sp.map(|x| x.value.clone()).unwrap_or_else(|| "—".into()) };
-                let is_sel = self.selected_pin == name;
-                let on = ir.is_some() || c.map(|x| x.mode != 0).unwrap_or(false);
-                if ui.selectable_label(is_sel, RichText::new(name).font(egui::FontId::monospace(10.5)).color(if on { ICE } else { DIM })).clicked() {
-                    self.selected_pin = name.to_string();
+        ui.add_space(4.0);
+        Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new("pins_tbl").striped(true).spacing(Vec2::new(28.0, 2.0)).show(ui, |ui| {
+                for h in ["PIN", "GPIO", "MODE", "VALUE"] {
+                    ui.label(RichText::new(h).font(theme::mono_bold(9.0)).color(MUTE));
                 }
-                ui.label(RichText::new(gpio).font(egui::FontId::monospace(10.0)).color(MUTE));
-                ui.label(RichText::new(dir).font(egui::FontId::monospace(10.0)).color(if on { TEXT } else { DIM }));
-                ui.label(RichText::new(val).font(egui::FontId::monospace(10.0)).color(if on { GOLD } else { DIM }));
                 ui.end_row();
-            }
+                let owned = self.i2s_owned_pins();
+                let sim_by: HashMap<&str, &PinSimRow> = self.pins_sim.iter().map(|p| (p.name.as_str(), p)).collect();
+                for &name in PIN_ORDER {
+                    let c = self.pin_ctrl.get(name);
+                    let sp = sim_by.get(name).copied();
+                    let ir = owned.get(name).copied();
+                    let gpio = data::pin_meta(name).map(|m| m.gpio).unwrap_or("");
+                    let dir = if let Some(r) = ir { format!("I2S · {r}") }
+                        else if c.map(|x| x.mode == 1).unwrap_or(false) { "IN (LIVE)".into() }
+                        else if c.map(|x| x.mode == 2).unwrap_or(false) { "OUT (LIVE)".into() }
+                        else { sp.map(|x| x.dir.clone()).unwrap_or_else(|| "HI-Z".into()) };
+                    let val = if ir.is_some() { "LOCK".into() }
+                        else if let Some(x) = c.filter(|x| x.mode == 1) { if x.in_mv >= 0 { format!("{:.2}V", x.in_mv as f32 / 1000.0) } else if x.in_val { "HIGH".into() } else { "LOW".into() } }
+                        else if let Some(x) = c.filter(|x| x.mode == 2) { format!("{:.2}V", x.mv as f32 / 1000.0) }
+                        else { sp.map(|x| x.value.clone()).unwrap_or_else(|| "—".into()) };
+                    let is_sel = self.selected_pin == name;
+                    let on = ir.is_some() || c.map(|x| x.mode != 0).unwrap_or(false);
+                    if ui.selectable_label(is_sel, RichText::new(name).font(egui::FontId::monospace(10.0)).color(if on { ICE } else { DIM })).clicked() {
+                        self.selected_pin = name.to_string();
+                    }
+                    ui.label(RichText::new(gpio).font(egui::FontId::monospace(9.6)).color(MUTE));
+                    let dir_col = if ir.is_some() { VIOLET }
+                        else if c.map(|x| x.mode == 1).unwrap_or(false) { EMERALD }
+                        else if c.map(|x| x.mode == 2).unwrap_or(false) { GOLD }
+                        else { DIM };
+                    Frame::none().fill(dir_col.linear_multiply(0.14)).stroke(Stroke::new(0.8_f32, dir_col.linear_multiply(0.35))).rounding(Rounding::same(4.0)).inner_margin(Margin::symmetric(5.0, 0.5)).show(ui, |ui| {
+                        ui.label(RichText::new(dir).font(theme::mono_bold(8.6)).color(dir_col));
+                    });
+                    ui.label(RichText::new(val).font(egui::FontId::monospace(9.6)).color(if on { GOLD } else { DIM }));
+                    ui.end_row();
+                }
+            });
         });
     }
 
@@ -2215,11 +2371,16 @@ impl WorkbenchApp {
         });
 
         ui.add_space(5.0);
-        // Live waveform scope
-        let (wr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+        // Live waveform scope with subtle oscilloscope graticule
+        let (wr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.0), Sense::hover());
         let wp = ui.painter_at(wr);
-        wp.rect_filled(wr, Rounding::same(6.0), Color32::from_rgb(7, 9, 12));
-        wp.rect_stroke(wr, Rounding::same(6.0), Stroke::new(1.0_f32, LINE));
+        wp.rect_filled(wr, Rounding::same(7.0), Color32::from_rgb(7, 10, 15));
+        for k in 1..6 {
+            let x = wr.left() + wr.width() * (k as f32 / 6.0);
+            wp.line_segment([Pos2::new(x, wr.top() + 3.0), Pos2::new(x, wr.bottom() - 3.0)], Stroke::new(0.7_f32, Color32::from_rgba_unmultiplied(147, 197, 253, 18)));
+        }
+        wp.line_segment([Pos2::new(wr.left() + 4.0, wr.center().y), Pos2::new(wr.right() - 4.0, wr.center().y)], Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(147, 197, 253, 30)));
+        wp.rect_stroke(wr, Rounding::same(7.0), Stroke::new(1.0_f32, LINE));
         let cycles = (self.i2s.freq as f32 / 220.0).clamp(1.5, 6.0);
         let pts: Vec<Pos2> = (0..=80)
             .map(|i| {
@@ -2233,54 +2394,62 @@ impl WorkbenchApp {
                 Pos2::new(wr.left() + (i as f32 / 80.0) * wr.width(), wr.center().y - y * wr.height() * 0.36)
             })
             .collect();
-        wp.add(egui::Shape::line(pts, Stroke::new(2.0_f32, if self.i2s.active { VIOLET } else { Color32::from_rgb(71, 85, 105) })));
+        let wcol = if self.i2s.active { VIOLET } else { Color32::from_rgb(104, 122, 148) };
+        if self.i2s.active {
+            wp.add(egui::Shape::line(pts.clone(), Stroke::new(4.5_f32, wcol.linear_multiply(0.28))));
+        }
+        wp.add(egui::Shape::line(pts, Stroke::new(2.0_f32, wcol)));
 
-        ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Pins").font(egui::FontId::monospace(10.5)).color(DIM));
-            ui.add_enabled_ui(!self.i2s.active, |ui| {
-                let cur_p = &I2S_PRESETS[self.i2s.preset];
-                egui::ComboBox::from_id_salt("i2s_preset")
-                    .selected_text(format!("{} ({})", cur_p.label, cur_p.gpios))
+        ui.add_space(6.0);
+        Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.add_sized([42.0, 20.0], egui::Label::new(RichText::new("Pins").font(egui::FontId::monospace(10.2)).color(DIM)));
+                ui.add_enabled_ui(!self.i2s.active, |ui| {
+                    let cur_p = &I2S_PRESETS[self.i2s.preset];
+                    egui::ComboBox::from_id_salt("i2s_preset")
+                        .selected_text(format!("{} ({})", cur_p.label, cur_p.gpios))
+                        .width((ui.available_width() - 4.0).max(160.0))
+                        .show_ui(ui, |ui| {
+                            for p in I2S_PRESETS {
+                                ui.selectable_value(&mut self.i2s.preset, p.id, format!("{} ({})", p.label, p.gpios));
+                            }
+                        });
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.add_sized([42.0, 20.0], egui::Label::new(RichText::new("Wave").font(egui::FontId::monospace(10.2)).color(DIM)));
+                egui::ComboBox::from_id_salt("i2s_wave")
+                    .selected_text(self.i2s.wave)
+                    .width(96.0)
                     .show_ui(ui, |ui| {
-                        for p in I2S_PRESETS {
-                            ui.selectable_value(&mut self.i2s.preset, p.id, format!("{} ({})", p.label, p.gpios));
+                        ui.selectable_value(&mut self.i2s.wave, "sine", "Sine (clean tone)");
+                        ui.selectable_value(&mut self.i2s.wave, "square", "Square (beeper)");
+                        ui.selectable_value(&mut self.i2s.wave, "saw", "Sawtooth (synth)");
+                    });
+                ui.add_space(6.0);
+                ui.label(RichText::new("Rate").font(egui::FontId::monospace(10.0)).color(DIM));
+                egui::ComboBox::from_id_salt("i2s_rate")
+                    .selected_text(format_rate_khz(self.i2s.rate))
+                    .width(86.0)
+                    .show_ui(ui, |ui| {
+                        for rt in [16000u32, 22050, 44100, 48000] {
+                            ui.selectable_value(&mut self.i2s.rate, rt, format_rate_khz(rt));
                         }
                     });
             });
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Wave").font(egui::FontId::monospace(10.5)).color(DIM));
-            egui::ComboBox::from_id_salt("i2s_wave")
-                .selected_text(self.i2s.wave)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.i2s.wave, "sine", "Sine (clean tone)");
-                    ui.selectable_value(&mut self.i2s.wave, "square", "Square (beeper)");
-                    ui.selectable_value(&mut self.i2s.wave, "saw", "Sawtooth (synth)");
-                });
-            egui::ComboBox::from_id_salt("i2s_rate")
-                .selected_text(format_rate_khz(self.i2s.rate))
-                .show_ui(ui, |ui| {
-                    for rt in [16000u32, 22050, 44100, 48000] {
-                        ui.selectable_value(&mut self.i2s.rate, rt, format_rate_khz(rt));
-                    }
-                });
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Freq").font(egui::FontId::monospace(10.5)).color(DIM));
             let mut f = self.i2s.freq as f32;
-            if ui.add(egui::Slider::new(&mut f, 110.0..=2000.0).step_by(10.0).show_value(false)).changed() {
-                self.i2s.freq = f.round() as u32;
+            let f_stops = [Color32::from_rgb(38, 48, 66), VIOLET];
+            let f_lbl = format!("{} Hz", self.i2s.freq);
+            if gradient_slider(ui, "Freq", &mut f, 110.0..=2000.0, &f_lbl, &f_stops, VIOLET) {
+                self.i2s.freq = (f / 10.0).round() as u32 * 10;
             }
-            ui.label(RichText::new(format!("{} Hz", self.i2s.freq)).font(egui::FontId::monospace(10.5)).color(ICE));
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Vol").font(egui::FontId::monospace(10.5)).color(DIM));
             let mut v = self.i2s.vol as f32;
-            if ui.add(egui::Slider::new(&mut v, 0.0..=100.0).show_value(false)).changed() {
+            let v_stops = [Color32::from_rgb(38, 48, 66), ICE];
+            let v_lbl = format!("{}%", self.i2s.vol);
+            if gradient_slider(ui, "Vol", &mut v, 0.0..=100.0, &v_lbl, &v_stops, ICE) {
                 self.i2s.vol = v.round() as u32;
             }
-            ui.label(RichText::new(format!("{}%", self.i2s.vol)).font(egui::FontId::monospace(10.5)).color(ICE));
         });
 
         let p = &I2S_PRESETS[self.i2s.preset];
@@ -2301,18 +2470,21 @@ impl WorkbenchApp {
             meter_card(&mut cols[1], "Flash", &format!("{:.1} KB / 2 MB", m.flash_used_kb), m.flash_used_kb / m.flash_total_kb, TEXT);
         });
         ui.add_space(7.0);
-        egui::Grid::new("mem_tbl").striped(true).spacing(Vec2::new(12.0, 4.0)).show(ui, |ui| {
-            for h in ["REGION", "RANGE", "USED"] {
-                ui.label(RichText::new(h).font(theme::mono_bold(9.2)).color(MUTE));
-            }
-            ui.end_row();
-            for row in &m.rows {
-                let c = match row.accent { 1 => ICE, 2 => AMBER, _ => DIM };
-                ui.label(RichText::new(&row.region).font(egui::FontId::monospace(10.5)).color(c));
-                ui.label(RichText::new(&row.range).font(egui::FontId::monospace(9.8)).color(MUTE));
-                ui.label(RichText::new(&row.used).font(egui::FontId::monospace(10.0)).color(TEXT));
+        Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new("mem_tbl").striped(true).spacing(Vec2::new(18.0, 5.0)).show(ui, |ui| {
+                for h in ["REGION", "RANGE", "USED"] {
+                    ui.label(RichText::new(h).font(theme::mono_bold(9.0)).color(MUTE));
+                }
                 ui.end_row();
-            }
+                for row in &m.rows {
+                    let c = match row.accent { 1 => ICE, 2 => AMBER, _ => DIM };
+                    ui.label(RichText::new(&row.region).font(egui::FontId::monospace(10.2)).color(c));
+                    ui.label(RichText::new(&row.range).font(egui::FontId::monospace(9.5)).color(MUTE));
+                    ui.label(RichText::new(&row.used).font(egui::FontId::monospace(9.8)).color(TEXT));
+                    ui.end_row();
+                }
+            });
         });
     }
 
@@ -2353,44 +2525,61 @@ impl WorkbenchApp {
     }
 
     fn draw_tab_sim(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("ANALOG INPUTS (12-BIT ADC · 0..4095)").font(theme::mono_bold(9.5)).color(MUTE));
-        for i in 0..4 {
-            let mut v = self.sim.adc[i] as f32;
-            let mv = (v * 3300.0 / 4095.0).round() as u32;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("D{i}")).font(egui::FontId::monospace(10.5)).color(DIM));
-                if ui.add(egui::Slider::new(&mut v, 0.0..=4095.0).show_value(false)).changed() {
+        ui.label(RichText::new("ANALOG INPUTS (12-BIT ADC · 0..4095)").font(theme::mono_bold(9.2)).color(MUTE));
+        ui.add_space(2.0);
+        Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let adc_stops = [Color32::from_rgb(30, 38, 52), ICE];
+            for i in 0..4 {
+                let mut v = self.sim.adc[i] as f32;
+                let mv = (v * 3300.0 / 4095.0).round() as u32;
+                let lbl = format!("D{i}");
+                let val_txt = format!("{mv}mV");
+                if gradient_slider(ui, &lbl, &mut v, 0.0..=4095.0, &val_txt, &adc_stops, ICE) {
                     self.sim.adc[i] = v.round() as u16;
-                }
-                ui.label(RichText::new(format!("{} ({mv}mV)", self.sim.adc[i])).font(egui::FontId::monospace(10.0)).color(ICE));
-            });
-        }
-        ui.add_space(6.0);
-        ui.label(RichText::new("DIGITAL INPUTS (read / grab)").font(theme::mono_bold(9.5)).color(MUTE));
-        ui.columns(3, |cols| {
-            for i in 0..6 {
-                let c = &mut cols[i % 3];
-                let high = self.sim.inputs[i];
-                let lbl = format!("D{i}: {}", if high { "HIGH" } else { "LOW" });
-                let fill = if high { Color32::from_rgb(18, 52, 36) } else { BG };
-                let fg = if high { SAGE } else { DIM };
-                if c.add(egui::Button::new(RichText::new(lbl).font(egui::FontId::monospace(10.2)).color(fg)).fill(fill).min_size(Vec2::new(c.available_width(), 24.0))).clicked() {
-                    self.sim.inputs[i] = !high;
                 }
             }
         });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("RP2040 Die Temp").font(egui::FontId::monospace(10.5)).color(DIM));
-            ui.add(egui::Slider::new(&mut self.sim.temp, 0.0..=75.0).suffix(" °C"));
+        ui.add_space(7.0);
+        ui.label(RichText::new("DIGITAL INPUTS (read / grab)").font(theme::mono_bold(9.2)).color(MUTE));
+        ui.add_space(2.0);
+        for row in 0..2 {
+            ui.columns(3, |cols| {
+                for k in 0..3 {
+                    let i = row * 3 + k;
+                    let high = self.sim.inputs[i];
+                    let lbl = format!("D{i} · {}", if high { "HIGH" } else { "LOW" });
+                    let fill = if high { Color32::from_rgb(16, 48, 34) } else { BG };
+                    let stroke = if high { EMERALD.linear_multiply(0.55) } else { LINE };
+                    let fg = if high { SAGE } else { DIM };
+                    if cols[k].add(egui::Button::new(RichText::new(lbl).font(theme::mono_bold(9.8)).color(fg)).fill(fill).stroke(Stroke::new(1.0_f32, stroke)).rounding(Rounding::same(6.0)).min_size(Vec2::new(cols[k].available_width(), 24.0))).clicked() {
+                        self.sim.inputs[i] = !high;
+                    }
+                }
+            });
+            if row == 0 { ui.add_space(3.0); }
+        }
+        ui.add_space(7.0);
+        Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(10.0, 7.0)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let t_stops = [ICE, AMBER, CORAL];
+            let die_lbl = format!("{:.1}°", self.sim.temp);
+            gradient_slider(ui, "Die", &mut self.sim.temp, 0.0..=75.0, &die_lbl, &t_stops, AMBER);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.sim.mcp9808_enabled, RichText::new("MCP9808 (0x18)").font(egui::FontId::monospace(9.8)).color(DIM));
+                let mut mt = self.sim.mcp9808_temp;
+                let mt_lbl = format!("{:.1}°", mt);
+                if gradient_slider(ui, "", &mut mt, -20.0..=80.0, &mt_lbl, &t_stops, EMERALD) {
+                    self.sim.mcp9808_temp = mt;
+                }
+            });
         });
+        ui.add_space(7.0);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.sim.mcp9808_enabled, "MCP9808 (0x18)");
-            ui.add(egui::Slider::new(&mut self.sim.mcp9808_temp, -20.0..=80.0).suffix(" °C"));
-        });
-        ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut self.sim.uart).hint_text("Queued UART RX bytes...").desired_width(ui.available_width() - 96.0).font(egui::FontId::monospace(10.5)));
-            if ui.button("Apply & Run").clicked() {
+            Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE_HI)).rounding(Rounding::same(6.0)).inner_margin(Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
+                ui.add(TextEdit::singleline(&mut self.sim.uart).hint_text("Queued UART RX bytes...").desired_width((ui.available_width() - 102.0).max(120.0)).font(egui::FontId::monospace(10.2)).frame(false));
+            });
+            if ui.add(egui::Button::new(RichText::new("Apply & Run").font(theme::mono_bold(10.0)).color(Color32::WHITE)).fill(Color32::from_rgb(28, 44, 68)).stroke(Stroke::new(1.0_f32, ICE.linear_multiply(0.55))).min_size(Vec2::new(88.0, 25.0))).clicked() {
                 self.run_sim(true);
             }
         });
@@ -2401,30 +2590,55 @@ impl WorkbenchApp {
         egui::CentralPanel::default()
             .frame(Frame::none().fill(BG))
             .show(ctx, |ui| {
-                // Editor toolbar
-                Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
+                // Elevated editor tab bar with top ice hairline on active file pill
+                Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 5.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let dot_col = if self.has_error() { CORAL } else if self.dirty { GOLD } else { EMERALD };
-                        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dot_r.center(), 3.8, dot_col);
-                        ui.label(RichText::new(&self.name).font(theme::mono_bold(11.5)).color(TEXT));
-                        Frame::none().fill(PANEL3).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(4.0)).inner_margin(Margin::symmetric(5.0, 1.0)).show(ui, |ui| {
-                            ui.label(RichText::new(format!("{} BP", self.bps.len())).font(egui::FontId::monospace(9.5)).color(DIM));
-                        });
+                        let tab_resp = Frame::none()
+                            .fill(BG)
+                            .stroke(Stroke::new(1.0_f32, LINE_HI))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(9.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(dot_r.center(), 3.2, dot_col);
+                                    ui.label(RichText::new(&self.name).font(theme::mono_bold(11.0)).color(Color32::from_rgb(240, 245, 252)));
+                                    Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(4.0)).inner_margin(Margin::symmetric(5.0, 0.5)).show(ui, |ui| {
+                                        ui.label(RichText::new(format!("{} BP", self.bps.len())).font(egui::FontId::monospace(8.8)).color(MUTE));
+                                    });
+                                });
+                            })
+                            .response;
+                        ui.painter().line_segment(
+                            [Pos2::new(tab_resp.rect.left() + 8.0, tab_resp.rect.top() + 0.5), Pos2::new(tab_resp.rect.right() - 8.0, tab_resp.rect.top() + 0.5)],
+                            Stroke::new(1.6_f32, dot_col.linear_multiply(0.85)),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Save").clicked() { self.do_save(false); }
-                            if ui.small_button("# /").clicked() {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let save_fill = if self.dirty { Color32::from_rgb(26, 42, 66) } else { PANEL3 };
+                            let save_fg = if self.dirty { ICE } else { TEXT };
+                            let save_stroke = if self.dirty { ICE.linear_multiply(0.55) } else { LINE };
+                            if ui.add(egui::Button::new(RichText::new("Save").font(theme::mono_bold(10.0)).color(save_fg)).fill(save_fill).stroke(Stroke::new(1.0_f32, save_stroke)).min_size(Vec2::new(48.0, 22.0))).clicked() {
+                                self.do_save(false);
+                            }
+                            if ui.add(egui::Button::new(RichText::new("# /").font(egui::FontId::monospace(10.0)).color(DIM)).fill(PANEL).min_size(Vec2::new(36.0, 22.0))).clicked() {
                                 self.code = editor::toggle_comment_line(&self.code, self.cur_line);
                                 self.dirty = true;
                                 self.pending_check_at = Some(Instant::now() + Duration::from_millis(260));
                             }
-                            if ui.small_button("Find").clicked() { self.show_find = !self.show_find; }
-                            if ui.small_button("Fmt").clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Find").font(egui::FontId::monospace(10.0)).color(if self.show_find { ICE } else { DIM })).fill(PANEL).min_size(Vec2::new(42.0, 22.0))).clicked() {
+                                self.show_find = !self.show_find;
+                            }
+                            if ui.add(egui::Button::new(RichText::new("Fmt").font(egui::FontId::monospace(10.0)).color(DIM)).fill(PANEL).min_size(Vec2::new(38.0, 22.0))).clicked() {
                                 let f = editor::format_code(&self.code);
                                 if f != self.code { self.code = f; self.dirty = true; self.toast("Formatted code (2-space indent)", LogKind::Ok, 1600); }
                                 else { self.toast("Code already formatted", LogKind::Sys, 1200); }
                             }
-                            if ui.small_button("Snippets").clicked() { self.modal = Some(Modal::Snippets); }
+                            if ui.add(egui::Button::new(RichText::new("Snippets").font(egui::FontId::monospace(10.0)).color(DIM)).fill(PANEL).min_size(Vec2::new(62.0, 22.0))).clicked() {
+                                self.modal = Some(Modal::Snippets);
+                            }
                             // Live autocomplete preference menu
                             egui::ComboBox::from_id_salt("ac_pref_dd")
                                 .selected_text(if self.ac_prefs.enabled { format!("Auto: {}", self.ac_prefs.mode.label()) } else { "Auto: Off".into() })
@@ -2515,27 +2729,50 @@ impl WorkbenchApp {
                 let ed_bottom_y = ed_top_y + ed_h;
                 ScrollArea::both().id_salt("editor_scroll").max_height(ed_h).auto_shrink([false, false]).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        // Line-number gutter with clickable breakpoint dots
-                        Frame::none().fill(Color32::from_rgb(10, 12, 16)).inner_margin(Margin::symmetric(6.0, 4.0)).show(ui, |ui| {
-                            ui.set_min_width(40.0);
+                        // Line-number gutter with clickable breakpoint dots + vertical hairline
+                        Frame::none().fill(Color32::from_rgb(12, 16, 23)).inner_margin(Margin::symmetric(6.0, 6.0)).show(ui, |ui| {
+                            ui.set_min_width(44.0);
+                            let gutter_r = ui.max_rect();
+                            ui.painter().line_segment(
+                                [Pos2::new(gutter_r.right() + 5.0, gutter_r.top() - 6.0), Pos2::new(gutter_r.right() + 5.0, gutter_r.bottom() + 260.0)],
+                                Stroke::new(1.0_f32, LINE),
+                            );
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for ln in 1..=line_count {
                                     let has_bp = self.bps.contains(&ln);
                                     let is_err = self.err_line == ln as u32;
                                     let is_cur = self.cur_line == ln;
-                                    let (lr, lresp) = ui.allocate_exact_size(Vec2::new(38.0, row_h), Sense::click());
+                                    let (lr, lresp) = ui.allocate_exact_size(Vec2::new(40.0, row_h), Sense::click());
+                                    if is_err {
+                                        ui.painter().rect_filled(Rect::from_min_max(Pos2::new(lr.left() - 6.0, lr.top()), Pos2::new(lr.right() + 6.0, lr.bottom())), Rounding::ZERO, Color32::from_rgb(38, 17, 21));
+                                    } else if is_cur {
+                                        ui.painter().rect_filled(Rect::from_min_max(Pos2::new(lr.left() - 6.0, lr.top()), Pos2::new(lr.right() + 6.0, lr.bottom())), Rounding::ZERO, Color32::from_rgb(18, 25, 36));
+                                    }
                                     if has_bp {
-                                        ui.painter().circle_filled(Pos2::new(lr.left() + 5.0, lr.center().y), 3.2, CORAL);
+                                        ui.painter().circle_filled(Pos2::new(lr.left() + 6.0, lr.center().y), 3.4, CORAL);
                                     }
                                     let c = if is_err { CORAL } else if is_cur { ICE } else { MUTE };
-                                    ui.painter().text(Pos2::new(lr.right() - 2.0, lr.center().y), Align2::RIGHT_CENTER, format!("{ln}"), egui::FontId::monospace(10.8), c);
+                                    ui.painter().text(Pos2::new(lr.right() - 4.0, lr.center().y), Align2::RIGHT_CENTER, format!("{ln}"), egui::FontId::monospace(10.6), c);
                                     if lresp.clicked() {
                                         if has_bp { self.bps.remove(&ln); } else { self.bps.insert(ln); }
                                     }
                                 }
                             });
                         });
+
+                        // Paint continuous full-width current-line / error-line highlight band behind code!
+                        let ed_band_left = ui.cursor().left();
+                        let ed_band_w = ui.available_width().max(640.0);
+                        let band_top = ui.cursor().top() + 6.0;
+                        if self.err_line > 0 && (self.err_line as usize) <= line_count {
+                            let y = band_top + (self.err_line as usize - 1) as f32 * row_h;
+                            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(ed_band_left, y), Vec2::new(ed_band_w, row_h)), Rounding::ZERO, Color32::from_rgb(38, 17, 21));
+                        }
+                        if self.cur_line >= 1 && self.cur_line <= line_count {
+                            let y = band_top + (self.cur_line - 1) as f32 * row_h;
+                            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(ed_band_left, y), Vec2::new(ed_band_w, row_h)), Rounding::ZERO, Color32::from_rgb(16, 22, 32));
+                        }
 
                         // Syntax-highlighted editor
                         let err_l = self.err_line;
@@ -2551,7 +2788,7 @@ impl WorkbenchApp {
                             .desired_width(ui.available_width().max(640.0))
                             .desired_rows(line_count.max(24))
                             .font(egui::FontId::monospace(font_size))
-                            .margin(Margin::symmetric(6.0, 4.0))
+                            .margin(Margin::symmetric(10.0, 6.0))
                             .frame(false)
                             .layouter(&mut layouter)
                             .show(ui);
@@ -3044,8 +3281,10 @@ fn gradient_slider(
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.add_sized([38.0, 20.0], egui::Label::new(RichText::new(label).font(egui::FontId::monospace(10.6)).color(DIM)));
-        let track_w = (ui.available_width() - 48.0).max(100.0);
+        if !label.is_empty() {
+            ui.add_sized([38.0, 20.0], egui::Label::new(RichText::new(label).font(egui::FontId::monospace(10.6)).color(DIM)));
+        }
+        let track_w = (ui.available_width() - 52.0).max(80.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(track_w, 20.0), Sense::click_and_drag());
         let min = *range.start();
         let max = *range.end();
@@ -3082,7 +3321,7 @@ fn gradient_slider(
         p.circle_filled(kc + Vec2::new(0.0, 1.5), 7.5, Color32::from_rgba_unmultiplied(0, 0, 0, 140));
         p.circle_filled(kc, 7.0, knob_col);
         p.circle_stroke(kc, 7.0, Stroke::new(2.0_f32, Color32::from_rgb(240, 245, 252)));
-        ui.add_sized([42.0, 20.0], egui::Label::new(RichText::new(val_text).font(egui::FontId::monospace(10.5)).color(ICE)));
+        ui.add_sized([46.0, 20.0], egui::Label::new(RichText::new(val_text).font(egui::FontId::monospace(10.2)).color(ICE)));
     });
     changed
 }

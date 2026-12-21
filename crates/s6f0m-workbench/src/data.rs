@@ -2,7 +2,7 @@
 
 pub const DEFAULT_SOURCE: &str = include_str!("../../../examples/rgb.s6");
 pub const THERMO_FOG: &str = include_str!("../../../fogs/Thermo.fog");
-pub const VERSION: &str = "0.3.1";
+pub const VERSION: &str = "0.3.2";
 
 pub struct ExampleDef {
     pub file: &'static str,
