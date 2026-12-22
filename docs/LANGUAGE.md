@@ -16,7 +16,7 @@ Pool {                    # loops forever after State
 }
 ```
 
-`State` and `Pool` are optional individually, but a program needs at least one entry block to do work. Function budget = 60 API functions (46 built-ins + 14 built-in Fog helpers: Halo 1, Beacon 1, Npxlm 12) + your `craft` functions (including crafts pulled in with `use`) + State + Pool. Maximum 200. A program with State + Pool uses 62/200; a program that uses Npxlm uses 74/200.
+`State` and `Pool` are optional individually, but a program needs at least one entry block to do work. Function budget = 69 API functions (48 built-ins + 21 built-in Fog helpers: Halo 1, Beacon 1, Npxlm 12, Thermo 2, Servo 5) + your `craft` functions (including crafts pulled in with `use`) + State + Pool. Maximum 200. A program with State + Pool uses 71/200; a program that uses Servo uses 76/200; a program that uses Npxlm uses 83/200.
 
 ## Easy words (for beginners)
 
@@ -40,7 +40,7 @@ The same language accepts friendlier words. They compile to the same bytecode, s
 | `&&` / `||` / `!` | `and` / `or` / `not` | Boolean operators |
 | `on` / `off` | `1` / `0` | Boolean true / false |
 
-Aliases for built-ins: `print` or `say` = `yell`; `sleep`, `wait`, `delay` = `rest`; `mode` = `knot`; `write` = `lume`; `read` = `grab`; `toggle` = `flip`; `sin` = `sine`; `cos` = `cosine`; `sqrt` = `root`; `random` = `roll`; `seed` = `sow`.
+Aliases for built-ins: `print` / `say` / `println` / `log` = `yell`; `sleep` / `wait` / `delay` = `rest`; `millis` / `ms` = `tick`; `micros` / `us` = `mote`; `reset` / `restart` = `reboot`; `mode` = `knot`; `write` = `lume`; `read` = `grab`; `toggle` = `flip`; `pwm` = `glow`; `rgb` = `tint`; `servoangle` / `servowrite` / `turn` = `servo`; `servodetach` / `servostop` = `servooff`; `adc` / `analog` = `sense`; `mv` / `voltage` = `volt`; `temp` / `celsius` = `fever`; `i2cinit` / `i2cnew` = `wire`; `i2cwrite` = `tell`; `i2cread` = `fetch`; `i2craw` = `hear`; `i2cping` = `ping`; `i2cscan` = `sniff`; `spiinit` = `spinew`; `spisend` = `spixfer`; `pixinit` = `neoset`; `pixset` = `neopaint`; `pixshow` = `neoshow`; `pixclear` = `neoclear`; `pixbright` = `neobright`; `len` / `size` = `count`; `append` / `add` = `push`; `int` / `trunc` = `whole`; `float` / `num` = `real`; `str` / `string` = `text`; `clamp` / `limit` = `bind`; `lerp` = `mix`; `sin` = `sine`; `cos` = `cosine`; `sqrt` = `root`; `random` = `roll`; `seed` = `sow`.
 
 Constants: `true`/`on`/`yes`/`high` = 1; `false`/`off`/`no`/`low` = 0. Pin and mode aliases: `LED` = `LEDR`, `NEOPIXEL` = `NEOPIX`, `input` = `look`, `output` = `drive`, `pullup`/`up` = `rise`, `pulldown`/`down` = `fall`. Pin names are case-insensitive.
 
@@ -145,13 +145,15 @@ Pool {
 }
 ```
 
-Resolution order: built-in Fogs (`Halo`, `Beacon`) first, then `<program dir>/fogs`, `<program dir>`, `./fogs`, and any extra Fog directories passed by the host (the workbench adds its config `fogs/` directory and the project `fogs/` directory). Craft names must be lowercase and unique. A Fog may call built-ins and its own crafts; all crafts become normal VM functions (counted toward 200).
+Resolution order: built-in Fogs (`Halo`, `Beacon`, `Npxlm`, `Thermo`, `Servo`) first, then `<program dir>/fogs`, `<program dir>`, `./fogs`, and any extra Fog directories passed by the host (the workbench adds its config `fogs/` directory and the project `fogs/` directory). Craft names must be lowercase and unique. A Fog may call built-ins and its own crafts; all crafts become normal VM functions (counted toward 200).
 
-Built-in Fog helpers:
+All 5 built-in Fog libraries are written in pure S6F0M:
 
-- `halo(pin, count, phase)` — paints a rainbow around `count` pixels at `phase` degrees.
-- `beacon(pin, times, on_ms, off_ms)` — configures `pin` as drive and blinks it.
-- `Npxlm` — NPXLM converted to S6F0M (see below).
+- `Halo` (1 craft) — `halo(pin, count, phase)` paints a rainbow around `count` pixels at `phase` degrees.
+- `Beacon` (1 craft) — `beacon(pin, times, on_ms, off_ms)` configures `pin` as drive and blinks it.
+- `Npxlm` (12 crafts) — NPXLM converted to S6F0M (see below).
+- `Thermo` (2 crafts) — `begin()`, `readtempc()` for MCP9808-style I2C temperature sensors (`0x18`).
+- `Servo` (5 crafts) — `attach(pin)`, `center(pin)`, `steer(pin, angle)`, `sweep(pin, fromdeg, todeg, stepms)`, `detach(pin)` using 50 Hz hardware PWM (`500..2400 us`, `0..180°`).
 
 ## Npxlm Fog (converted from NPXLM)
 
@@ -189,7 +191,7 @@ Pool {
 | `pwmrgb(speed, seconds)` | `pxlp::rgb` | Hue rainbow on the onboard PWM RGB LED. |
 | `pwmcustom(rpin, gpin, bpin, r, g, b)` | `pxlp::pin` + `write` | External common-anode PWM pins; uses `glow(pin, 100 - brightness)`. |
 
-Colour names are lowercase. The rainbow hue restarts at 0 on each call because Fog crafts have no private state. Every craft counts toward the function budget (Npxlm adds 12, so 74/200).
+Colour names are lowercase. The rainbow hue restarts at 0 on each call because Fog crafts have no private state. Every craft counts toward the function budget (Npxlm adds 12, so 83/200).
 
 ## Pin names and modes
 
@@ -204,6 +206,7 @@ Modes for `knot(pin, mode)`: `look` (input), `drive` (output), `rise` (pull-up i
 See the table in the root README. Notes:
 
 - `glow` / `dim` / `fade` use hardware PWM at 1 kHz; valid on any board GPIO including onboard LEDs.
+- `servo(pin, angle)` switches that pin's PWM slice to **50 Hz (`20 ms` period, `500..2400 us` pulse)** for standard SG90/MG90 servos (`0..180°`). Sibling channels on the same slice stay at 50 Hz until `servooff(pin)` detaches the servo and restores 1 kHz. Live USB CDC command: `@s6 servo D10 90` and `@s6 servo off D10`.
 - `sense` returns 0..4095 on D0..D3; `volt` returns millivolts; `fever` returns the RP2040 temperature sensor in °C.
 - `wire(sda, scl, hz)` starts software I2C (default D4/D5, 100 kHz). `tell` writes bytes, `fetch` reads a register, `hear` does a raw read, `ping` checks an address, `sniff` scans 0x08..0x77. Data calls must call `wire` first; the simulator auto-initializes default pins, firmware requires `wire`.
 - `spinew` only accepts D8=SCK, D9=MISO, D10=MOSI.

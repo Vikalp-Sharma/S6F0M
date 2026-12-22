@@ -45,10 +45,11 @@ static mut USB_ALLOC: Option<UsbBusAllocator<UsbBus>> = None;
 static mut USB_SERIAL: Option<SerialPort<'static, UsbBus>> = None;
 static mut USB_DEV: Option<UsbDevice<'static, UsbBus>> = None;
 
-// Live LED, Pin I/O, and PIO1 I2S control over USB CDC.
+// Live LED, Pin I/O, Servo, and PIO1 I2S control over USB CDC.
 // Host lines:
 //   "@s6 light rgb|neo R G B", "@s6 run", "@s6 info"
 //   "@s6 pin in D0", "@s6 pin out D0 1650", "@s6 pin off D0|all", "@s6 pin poll"
+//   "@s6 servo D10 90", "@s6 servo off D10"
 //   "@s6 i2s start <preset> <rate> <freq> <vol> <wave>", "@s6 i2s stop"
 const MAX_USB_CMD: usize = 64;
 static mut USB_CMD_BUF: [u8; MAX_USB_CMD] = [0; MAX_USB_CMD];
@@ -314,6 +315,19 @@ fn parse_usb_command(line: &[u8]) -> bool {
                 return true;
             }
             return false;
+        }
+        if line.len() > 10 && &line[..10] == b"@s6 servo " {
+            let mut pos = 10;
+            let first = match next_tok(line, &mut pos) { Some(t) => t, None => return false };
+            if first == b"off" {
+                let p = match next_tok(line, &mut pos).and_then(parse_d_pin) { Some(v) => v, None => return false };
+                enqueue_pin_cmd(3, p, 0);
+                return true;
+            }
+            let p = match parse_d_pin(first) { Some(v) => v, None => return false };
+            let deg = match next_tok(line, &mut pos).and_then(parse_dec_u32) { Some(v) if v <= 180 => v as u16, _ => return false };
+            enqueue_pin_cmd(5, p, deg);
+            return true;
         }
         if line == b"@s6 i2s stop" {
             I2S_CMD_START = false;
@@ -735,6 +749,9 @@ fn pin_valid(pin: u8) -> BResult<()> {
 struct Rp2040Board {
     modes: [u8; 30],
     pwm_active: u32,
+    servo_active: u32,
+    servo_angle: [u8; 30],
+    pwm_slice_top: [u16; 8],
     neo_pin: u8,
     neo_count: u8,
     neo_bright: u8,
@@ -753,7 +770,7 @@ struct Rp2040Board {
     last_ram_tenths: u32,
     last_mod_tenths: u32,
     last_budget_funcs: u32,
-    // Manual live pin control (0=sketch/auto, 1=in, 2=out, 3=i2s)
+    // Manual live pin control (0=sketch/auto, 1=in, 2=out, 3=i2s, 4=servo)
     manual_dir: [u8; 30],
     manual_mv: [u16; 30],
     last_pin_us: [u32; 11],
@@ -780,6 +797,9 @@ impl Rp2040Board {
         Rp2040Board {
             modes: [0xff; 30],
             pwm_active: 0,
+            servo_active: 0,
+            servo_angle: [90; 30],
+            pwm_slice_top: [999; 8],
             neo_pin: 0xff,
             neo_count: 0,
             neo_bright: 100,
@@ -1045,7 +1065,7 @@ impl Rp2040Board {
         unsafe {
             INFO_REQ = false;
         }
-        say(self, "[s6f0m] info: v0.2.3 · RAM ");
+        say(self, "[s6f0m] info: v0.5.0 · RAM ");
         say_u32(self, self.last_ram_tenths / 10);
         say(self, ".");
         say_u32(self, self.last_ram_tenths % 10);
@@ -1132,6 +1152,69 @@ impl Rp2040Board {
         (val, -1, -1)
     }
 
+    fn slice_has_servo(&self, slice: u8) -> bool {
+        let mut mask = self.servo_active;
+        while mask != 0 {
+            let p = mask.trailing_zeros() as u8;
+            if pwm_slice_channel(p).0 == slice {
+                return true;
+            }
+            mask &= mask - 1;
+        }
+        false
+    }
+
+    fn servo_stop_hw(&mut self, pin: u8) {
+        if (self.servo_active & (1 << pin)) == 0 {
+            return;
+        }
+        self.servo_active &= !(1 << pin);
+        let (slice, channel_b) = pwm_slice_channel(pin);
+        let base = PWM_BASE + 0x14 * slice as usize;
+        unsafe {
+            let cur = rd(base + 0x0c);
+            let next = if channel_b { cur & 0x0000_ffff } else { cur & 0xffff_0000 };
+            wr(base + 0x0c, next);
+            if !self.slice_has_servo(slice) {
+                self.pwm_slice_top[slice as usize] = 999;
+                wr(base + 0x10, 999);
+            }
+        }
+    }
+
+    fn servo_write_hw(&mut self, pin: u8, angle: f32) -> (u8, u32) {
+        let a = if angle.is_finite() { angle.clamp(0.0, 180.0) } else { 90.0 };
+        let pulse_us = (500.0 + a * (1900.0 / 180.0) + 0.5) as u32;
+        let pulse_us = pulse_us.clamp(500, 2400);
+        let deg_u8 = (a + 0.5) as u8;
+
+        self.pwm_active &= !(1 << pin);
+        self.servo_active |= 1 << pin;
+        self.servo_angle[pin as usize] = deg_u8;
+        pad_digital(pin, PinMode::Drive);
+        gpio_func(pin, 4); // PWM
+
+        let (slice, channel_b) = pwm_slice_channel(pin);
+        let base = PWM_BASE + 0x14 * slice as usize;
+        self.pwm_slice_top[slice as usize] = 19_999; // 20 ms period = 50 Hz @ 1 MHz
+        unsafe {
+            wr(base + 0x04, 125 << 4); // 125 MHz / 125 = 1 MHz (1 us/tick)
+            wr(base + 0x10, 19_999);
+            let cur = rd(base + 0x0c);
+            let next = if channel_b {
+                (cur & 0x0000_ffff) | (pulse_us << 16)
+            } else {
+                (cur & 0xffff_0000) | pulse_us
+            };
+            wr(base + 0x0c, next);
+            wr(base + 0x00, 1);
+            let en = rd(PWM_BASE + 0xa0);
+            wr(PWM_BASE + 0xa0, en | (1 << slice));
+        }
+        self.modes[pin as usize] = PinMode::Drive as u8;
+        (deg_u8, pulse_us)
+    }
+
     fn pwm_write_hw(&mut self, pin: u8, percent: f32) {
         let mut duty = if percent.is_finite() { percent } else { 0.0 };
         if duty < 0.0 {
@@ -1143,21 +1226,29 @@ impl Rp2040Board {
         if is_led_pin(pin) {
             duty = 100.0 - duty;
         }
+        self.servo_stop_hw(pin);
         pad_digital(pin, PinMode::Drive);
         gpio_func(pin, 4); // PWM
         self.pwm_active |= 1 << pin;
         let (slice, channel_b) = pwm_slice_channel(pin);
         let base = PWM_BASE + 0x14 * slice as usize;
+        // Preserve 50 Hz frame rate if the sibling channel on this slice is driving a servo.
+        let top = if self.slice_has_servo(slice) {
+            self.pwm_slice_top[slice as usize] as u32
+        } else {
+            self.pwm_slice_top[slice as usize] = 999;
+            999
+        };
         unsafe {
             wr(base + 0x04, 125 << 4);
-            wr(base + 0x10, 999);
+            wr(base + 0x10, top);
             wr(base + 0x00, 1);
             let count = if duty <= 0.0 {
                 0
             } else if duty >= 100.0 {
-                1000
+                top + 1
             } else {
-                (duty * 10.0 + 0.5) as u32
+                (duty * ((top + 1) as f32) / 100.0 + 0.5) as u32
             };
             let cur = rd(base + 0x0c);
             let next = if channel_b {
@@ -1173,6 +1264,7 @@ impl Rp2040Board {
     }
 
     fn apply_pin_out_mv(&mut self, gpio: u8, mv: u16) -> u8 {
+        self.servo_stop_hw(gpio);
         if mv == 0 {
             self.pwm_active &= !(1 << gpio);
             pad_digital(gpio, PinMode::Drive);
@@ -1199,6 +1291,7 @@ impl Rp2040Board {
     fn pin_release_gpio(&mut self, gpio: u8) {
         self.manual_dir[gpio as usize] = 0;
         self.manual_mv[gpio as usize] = 0;
+        self.servo_stop_hw(gpio);
         self.pwm_active &= !(1 << gpio);
         pad_digital(gpio, PinMode::Look);
         gpio_func(gpio, 5);
@@ -1227,15 +1320,14 @@ impl Rp2040Board {
                     say(self, name);
                     say(self, " is in use by I2S — stop I2S first\r\n");
                 } else if kind == 1 {
-                    if self.manual_dir[gpio as usize] == 2 {
+                    if self.manual_dir[gpio as usize] == 2 || self.manual_dir[gpio as usize] == 4 {
                         say(self, "[s6f0m] err: ");
                         say(self, name);
-                        say(self, " is outputting ");
-                        say_u32(self, self.manual_mv[gpio as usize] as u32);
-                        say(self, " mV — release Output before Input\r\n");
+                        say(self, " is in Output/Servo mode — release Output before Input\r\n");
                     } else {
                         self.manual_dir[gpio as usize] = 1;
                         self.manual_mv[gpio as usize] = 0;
+                        self.servo_stop_hw(gpio);
                         self.pwm_active &= !(1 << gpio);
                         self.modes[gpio as usize] = PinMode::Look as u8;
                         let (val, raw, got_mv) = self.read_input_pin(gpio);
@@ -1265,6 +1357,24 @@ impl Rp2040Board {
                         say_u32(self, clamped as u32);
                         say(self, " duty=");
                         say_u32(self, duty as u32);
+                        say(self, "\r\n");
+                    }
+                } else if kind == 5 {
+                    if self.manual_dir[gpio as usize] == 1 {
+                        say(self, "[s6f0m] err: ");
+                        say(self, name);
+                        say(self, " is in Input mode — release Input before driving servo\r\n");
+                    } else {
+                        let angle = mv.min(180);
+                        self.manual_dir[gpio as usize] = 4;
+                        self.manual_mv[gpio as usize] = angle;
+                        let (deg, us) = self.servo_write_hw(gpio, angle as f32);
+                        say(self, "[s6f0m] pin ");
+                        say(self, name);
+                        say(self, " servo angle=");
+                        say_u32(self, deg as u32);
+                        say(self, " us=");
+                        say_u32(self, us);
                         say(self, "\r\n");
                     }
                 } else if kind == 3 {
@@ -1302,6 +1412,9 @@ impl Rp2040Board {
                     if got_mv >= 0 { say_u32(self, got_mv as u32); } else { say(self, "-1"); }
                 } else if md == 2 {
                     say(self, ":out:");
+                    say_u32(self, self.manual_mv[gpio as usize] as u32);
+                } else if md == 4 {
+                    say(self, ":servo:");
                     say_u32(self, self.manual_mv[gpio as usize] as u32);
                 } else {
                     say(self, ":i2s:1");
@@ -1579,6 +1692,7 @@ impl Board for Rp2040Board {
         if self.manual_dir[pin as usize] != 0 {
             return Ok(());
         }
+        self.servo_stop_hw(pin);
         self.pwm_active &= !(1 << pin);
         pad_digital(pin, mode);
         gpio_func(pin, 5); // SIO
@@ -1601,7 +1715,11 @@ impl Board for Rp2040Board {
             return Ok(());
         }
         // lume() works without a separate knot(..., drive) and also reclaims pins from PWM.
-        if self.modes[pin as usize] != PinMode::Drive as u8 || (self.pwm_active & (1 << pin)) != 0 {
+        if self.modes[pin as usize] != PinMode::Drive as u8
+            || (self.pwm_active & (1 << pin)) != 0
+            || (self.servo_active & (1 << pin)) != 0
+        {
+            self.servo_stop_hw(pin);
             self.pwm_active &= !(1 << pin);
             pad_digital(pin, PinMode::Drive);
             gpio_func(pin, 5); // SIO
@@ -1626,7 +1744,8 @@ impl Board for Rp2040Board {
         if self.modes[pin as usize] != PinMode::Drive as u8 {
             return Err("flip needs a pin configured as drive");
         }
-        if (self.pwm_active & (1 << pin)) != 0 {
+        if (self.pwm_active & (1 << pin)) != 0 || (self.servo_active & (1 << pin)) != 0 {
+            self.servo_stop_hw(pin);
             self.pwm_active &= !(1 << pin);
             pad_digital(pin, PinMode::Drive);
             gpio_func(pin, 5); // SIO
@@ -1653,11 +1772,39 @@ impl Board for Rp2040Board {
         self.pwm_write(pin, 0.0)
     }
 
+    fn servo_write(&mut self, pin: u8, angle: f32) -> BResult<()> {
+        pin_valid(pin)?;
+        if is_led_pin(pin) || pin == 11 || pin == 12 {
+            return Err("servo needs an edge pin (D0..D10)");
+        }
+        if self.manual_dir[pin as usize] != 0 {
+            return Ok(());
+        }
+        let _ = self.servo_write_hw(pin, angle);
+        Ok(())
+    }
+
+    fn servo_stop(&mut self, pin: u8) -> BResult<()> {
+        pin_valid(pin)?;
+        if self.manual_dir[pin as usize] != 0 {
+            return Ok(());
+        }
+        self.servo_stop_hw(pin);
+        pad_digital(pin, PinMode::Look);
+        gpio_func(pin, 5);
+        self.sio_oe(pin, false);
+        self.modes[pin as usize] = 0xff;
+        Ok(())
+    }
+
     fn adc_read(&mut self, pin: u8) -> BResult<f32> {
         if !is_adc_pin(pin) {
             return Err("sense/volt need an ADC pin (D0..D3)");
         }
-        if self.manual_dir[pin as usize] == 2 || self.manual_dir[pin as usize] == 3 {
+        if self.manual_dir[pin as usize] == 2 || self.manual_dir[pin as usize] == 3 || self.manual_dir[pin as usize] == 4 {
+            if self.manual_dir[pin as usize] == 4 {
+                return Ok(0.0);
+            }
             return Ok(self.manual_mv[pin as usize] as f32 * 4095.0 / 3300.0);
         }
         let raw = self.adc_read_raw_unchecked(pin).ok_or("ADC conversion timed out")?;
@@ -1812,6 +1959,8 @@ impl Board for Rp2040Board {
 
         pad_open_drain(sda);
         pad_open_drain(scl);
+        self.servo_stop_hw(sda);
+        self.servo_stop_hw(scl);
         self.pwm_active &= !((1 << sda) | (1 << scl));
         gpio_func(sda, 5);
         gpio_func(scl, 5);
@@ -1965,6 +2114,7 @@ impl Board for Rp2040Board {
             // Power the onboard WS2812 through NEOPWR (GPIO11, active-HIGH).
             self.neo_power_on();
         }
+        self.servo_stop_hw(pin);
         self.pwm_active &= !(1 << pin);
         self.neo_pin = pin;
         self.neo_count = count;
@@ -2147,7 +2297,7 @@ fn idle_loop(board: &mut Rp2040Board) -> ! {
 pub extern "C" fn rust_entry() -> ! {
     let mut board = Rp2040Board::new();
     board.init_hardware();
-    say(&mut board, "\r\nS6F0M RP2040 runtime v0.2.3 · USB CDC 2e8a:000a\r\n");
+    say(&mut board, "\r\nS6F0M RP2040 runtime v0.5.0 · USB CDC 2e8a:000a\r\n");
 
     let len = match module_len_at_flash() {
         Some(len) => len,
@@ -2174,8 +2324,8 @@ pub extern "C" fn rust_entry() -> ! {
     {
         let ram_tenths = ((core::mem::size_of::<Vm>() + 2048) as u32 * 10 + 512) / 1024;
         let module_kb_tenths = (len as u32 * 10) / 1024;
-        // Compiler budget: 60 API fns (46 built-ins + 14 built-in Fog crafts) + all VM funcs except <init>.
-        let budget_funcs = 60u32 + (vm.n_funcs() as u32).saturating_sub(1);
+        // Compiler budget: 69 API fns (48 built-ins + 21 built-in Fog crafts) + all VM funcs except <init>.
+        let budget_funcs = 69u32 + (vm.n_funcs() as u32).saturating_sub(1);
         board.last_ram_tenths = ram_tenths;
         board.last_mod_tenths = module_kb_tenths;
         board.last_budget_funcs = budget_funcs;

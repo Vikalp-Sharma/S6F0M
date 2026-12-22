@@ -32,6 +32,7 @@ pub enum PadPillKind {
     Volts(u16),
     I2s(&'static str),
     Pwm(u8),
+    Servo(u8),
 }
 
 pub struct Xiao3dState {
@@ -1230,6 +1231,7 @@ pub fn render_xiao_stage(
                     PadPillKind::Volts(mv) => format!("{:.1}V", mv as f32 / 1000.0),
                     PadPillKind::I2s(role) => role.to_string(),
                     PadPillKind::Pwm(pct) => format!("{pct}%"),
+                    PadPillKind::Servo(deg) => format!("{deg}°"),
                 });
                 let full_txt = match (&pill_txt, on_right) {
                     (Some(p), true) => format!("{name}  {p}"),

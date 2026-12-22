@@ -1,6 +1,6 @@
 [package]
 name = "s6f0m"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "S6F0M compiler, interpreter, Arduino Fog converter, and RP2040 UF2 builder"
 license = "MIT"

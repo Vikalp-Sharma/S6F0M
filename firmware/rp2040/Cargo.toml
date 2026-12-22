@@ -1,6 +1,6 @@
 [package]
 name = "s6f0m-rp2040"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "S6F0M direct-register runtime for the Seeed Studio XIAO RP2040"
 license = "MIT"

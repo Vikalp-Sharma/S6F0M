@@ -26,6 +26,18 @@ pub const BUILTIN_FOGS: &[BuiltinFog] = &[
         source: include_str!("../../../fogs/Npxlm.fog"),
         crafts: 12,
     },
+    BuiltinFog {
+        name: "Thermo",
+        description: "MCP9808-style I2C temperature sensor helper written in S6F0M (converted from Arduino C++).",
+        source: include_str!("../../../fogs/Thermo.fog"),
+        crafts: 2,
+    },
+    BuiltinFog {
+        name: "Servo",
+        description: "Hobby servo helper library in pure S6F0M: 50 Hz PWM (500..2400 us), center, steer, sweep, and detach.",
+        source: include_str!("../../../fogs/Servo.fog"),
+        crafts: 5,
+    },
 ];
 
 pub fn builtin_fog(name: &str) -> Option<&'static BuiltinFog> {

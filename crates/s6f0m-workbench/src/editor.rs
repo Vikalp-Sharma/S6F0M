@@ -45,12 +45,14 @@ fn is_builtin(w: &str) -> bool {
             | "sqrt" | "sine" | "sin" | "cosine" | "cos" | "pwm" | "read" | "write" | "toggle"
             | "mode" | "halo" | "beacon" | "pxlpin" | "pxlraw" | "pxlwrite" | "pxlshow"
             | "pxlcolor" | "pxloff" | "pxlrgb" | "pwmwrite" | "pwmcolor" | "pwmoff" | "pwmrgb"
-            | "pwmcustom" | "begin" | "readtempc"
+            | "pwmcustom" | "begin" | "readtempc" | "servo" | "servooff" | "servowrite"
+            | "servoangle" | "turn" | "servodetach" | "servostop" | "attach" | "center"
+            | "steer" | "sweep" | "detach"
     )
 }
 
 fn is_fog_name(w: &str) -> bool {
-    matches!(w, "Halo" | "Beacon" | "Npxlm" | "Thermo")
+    matches!(w, "Halo" | "Beacon" | "Npxlm" | "Thermo" | "Servo")
 }
 
 pub fn highlight_job(text: &str, font_size: f32, _err_line: u32, _cur_line: usize) -> LayoutJob {
@@ -474,6 +476,31 @@ const AC_DICT: &[(&str, &str, &str, &str)] = &[
     ("Halo", "Halo", "FOG", "Rainbow NeoPixel Fog"),
     ("Beacon", "Beacon", "FOG", "LED blink helper Fog"),
     ("Thermo", "Thermo", "FOG", "MCP9808 I2C sensor Fog"),
+    ("Servo", "Servo", "FOG", "50 Hz hobby servo Fog"),
+    ("servo", "servo(D10, 90)", "FN", "50 Hz servo 0..180°"),
+    ("servooff", "servooff(D10)", "FN", "Detach servo & free slice"),
+    ("servowrite", "servowrite(D10, 90)", "EASY", "Alias for servo()"),
+    ("turn", "turn(D10, 90)", "EASY", "Alias for servo()"),
+    ("servodetach", "servodetach(D10)", "EASY", "Alias for servooff()"),
+    ("attach", "attach(D10)", "FOG", "Attach servo at 90°"),
+    ("center", "center(D10)", "FOG", "Center servo to 90°"),
+    ("steer", "steer(D10, 90)", "FOG", "Clamped servo angle"),
+    ("sweep", "sweep(D10, 0, 180, 15ms)", "FOG", "Sweep servo smoothly"),
+    ("detach", "detach(D10)", "FOG", "Detach Servo Fog pin"),
+    ("during", "during x < 10 {\n  \n}", "KW", "Classic while loop"),
+    ("loop", "loop {\n  \n}", "KW", "Infinite loop"),
+    ("else", "else {\n  \n}", "EASY", "Fallback branch"),
+    ("set", "set x = ", "KW", "Assign variable"),
+    ("LED", "LED", "PIN", "Alias for LEDR (GPIO17)"),
+    ("NEOPIXEL", "NEOPIXEL", "PIN", "Alias for NEOPIX (GPIO12)"),
+    ("A0", "A0", "PIN", "Alias for D0 (ADC0)"),
+    ("A1", "A1", "PIN", "Alias for D1 (ADC1)"),
+    ("A2", "A2", "PIN", "Alias for D2 (ADC2)"),
+    ("A3", "A3", "PIN", "Alias for D3 (ADC3)"),
+    ("true", "true", "PIN", "Boolean 1"),
+    ("false", "false", "PIN", "Boolean 0"),
+    ("high", "high", "PIN", "Digital HIGH (1)"),
+    ("low", "low", "PIN", "Digital LOW (0)"),
     ("pxlcolor", "pxlcolor(\"cyan\")", "FOG", "Named NeoPixel color"),
     ("pxlwrite", "pxlwrite(100, 50, 0)", "FOG", "NeoPixel RGB 0..100%"),
     ("pxlraw", "pxlraw(0, 255, 180)", "FOG", "NeoPixel raw 0..255"),

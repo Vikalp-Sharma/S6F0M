@@ -2764,7 +2764,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "s6f0m"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "s6vm",
 ]
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "s6f0m-rp2040"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "rp2040-boot2",
  "rp2040-hal",
@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "s6f0m-workbench"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "s6vm"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "same-file"

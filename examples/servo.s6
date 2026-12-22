@@ -1,0 +1,15 @@
+# Sweep a hobby servo (SG90 / MG90) on D10 (GPIO3) using 50 Hz hardware PWM.
+# Wiring: signal -> D10, VCC -> 5V (or external 5V supply), GND -> GND.
+use Servo
+
+State {
+  attach(D10)
+  center(D10)
+  rest(500ms)
+  yell("Servo sweep started on D10 (GPIO3)")
+}
+
+Pool {
+  sweep(D10, 0, 180, 15ms)
+  sweep(D10, 180, 0, 15ms)
+}

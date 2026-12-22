@@ -94,7 +94,7 @@ CONVERT OPTIONS\n\
 \n\
 FOG SEARCH\n\
   Local Fogs: <program dir>/<Name>.fog, <program dir>/fogs/, ./fogs/\n\
-  Built-in:   Halo, Beacon, Npxlm"
+  Built-in:   Halo, Beacon, Npxlm, Thermo, Servo"
     );
 }
 
@@ -482,7 +482,7 @@ fn cmd_pins() {
     }
     println!("\nOnboard: NEOPIX data GPIO12 + NEOPWR power GPIO11; RGB LED R=GPIO17 G=GPIO16 B=GPIO25 (active-LOW).");
     println!("All GPIO are 3.3 V only. Aggregate GPIO current is limited; do not drive 5 V loads directly.");
-    println!("ADC: 12-bit, 0..4095, 3.3 V reference. PWM: 8 slices, 1 kHz fixed in S6F0M v{VERSION}.");
+    println!("ADC: 12-bit, 0..4095, 3.3 V reference. PWM: 8 slices, 1 kHz default (switches slice to 50 Hz / 500..2400 us for servo()).");
 }
 
 fn cmd_elfbin(args: &[String]) -> Result<u8, String> {

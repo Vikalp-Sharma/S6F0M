@@ -78,6 +78,9 @@ struct Toast {
 struct PinCtrlState {
     mode: u8, // 0=off, 1=in, 2=out
     mv: u16,
+    pwm: f32,       // output duty in percent, 0..100
+    servo_deg: u16, // servo angle, 0..180 degrees (50 Hz, 500..2400 us)
+    out_tab: u8,    // output sub-tab: 0=Voltage, 1=PWM, 2=Servo
     in_val: bool,
     in_mv: i32, // -1 if digital-only
     hist: VecDeque<f32>,
@@ -85,7 +88,21 @@ struct PinCtrlState {
 
 impl PinCtrlState {
     fn new() -> Self {
-        Self { mode: 0, mv: 1650, in_val: false, in_mv: -1, hist: VecDeque::new() }
+        Self { mode: 0, mv: 1650, pwm: 50.0, servo_deg: 90, out_tab: 0, in_val: false, in_mv: -1, hist: VecDeque::new() }
+    }
+    fn set_mv(&mut self, mv: u16) {
+        self.mv = mv;
+        self.pwm = mv as f32 * 100.0 / 3300.0;
+    }
+    fn set_pwm(&mut self, pct: f32) {
+        self.pwm = pct.clamp(0.0, 100.0);
+        self.mv = (self.pwm * 33.0).round() as u16;
+    }
+    fn set_servo(&mut self, deg: u16) {
+        self.servo_deg = deg.min(180);
+    }
+    fn servo_us(&self) -> u32 {
+        (500.0 + self.servo_deg as f32 * (1900.0 / 180.0)).round() as u32
     }
     fn push_hist(&mut self, v: f32) {
         self.hist.push_back(v.clamp(0.0, 1.0));
@@ -370,6 +387,29 @@ impl WorkbenchApp {
         }
         app.run_sim(false);
         app.spawn_board_scan();
+        if let Ok(m) = std::env::var("S6F0M_MODAL") {
+            match m.as_str() {
+                "funcs" => app.modal = Some(Modal::Functions { search: String::new(), cat: "All".into() }),
+                "docs" => app.modal = Some(Modal::Docs { tab: "Guide" }),
+                _ => {}
+            }
+        }
+        if let Ok(p) = std::env::var("S6F0M_PIN") {
+            let up = p.to_ascii_uppercase();
+            if PIN_ORDER.contains(&up.as_str()) {
+                app.selected_pin = up;
+            }
+        }
+        if let Ok(ot) = std::env::var("S6F0M_OUT_TAB") {
+            let pin = app.selected_pin.clone();
+            let pc = app.pin_ctrl.entry(pin).or_insert_with(PinCtrlState::new);
+            match ot.as_str() {
+                "servo" => { pc.mode = 2; pc.out_tab = 2; pc.set_servo(125); }
+                "pwm" => { pc.mode = 2; pc.out_tab = 1; pc.set_pwm(65.0); }
+                "volt" => { pc.mode = 2; pc.out_tab = 0; pc.set_mv(2500); }
+                _ => {}
+            }
+        }
         app
     }
 
@@ -644,12 +684,18 @@ impl WorkbenchApp {
         }
         let cur_mode = self.pin_ctrl.get(pin).map(|c| c.mode).unwrap_or(0);
         let cur_mv = self.pin_ctrl.get(pin).map(|c| c.mv).unwrap_or(1650);
+        let cur_out_tab = self.pin_ctrl.get(pin).map(|c| c.out_tab).unwrap_or(0);
+        let cur_servo = self.pin_ctrl.get(pin).map(|c| c.servo_deg).unwrap_or(90);
         if mode == 1 && cur_mode == 2 {
-            self.toast(format!("Release Output voltage on {pin} (set Off) before Input"), LogKind::Err, 2500);
+            self.toast(format!("Release Output/Servo on {pin} (set Off) before Input"), LogKind::Err, 2500);
             return;
         }
         if mode == 2 && cur_mode == 1 {
-            self.toast(format!("Release Input on {pin} (set Off) before sending voltage"), LogKind::Err, 2500);
+            self.toast(format!("Release Input on {pin} (set Off) before Output/Servo"), LogKind::Err, 2500);
+            return;
+        }
+        if mode == 2 && cur_out_tab == 2 && mv_opt.is_none() {
+            self.set_servo_angle(pin, cur_servo);
             return;
         }
         if !self.allow_pin_rate(pin) {
@@ -664,7 +710,7 @@ impl WorkbenchApp {
                     let pc = self.pin_ctrl.entry(pin.to_string()).or_insert_with(PinCtrlState::new);
                     pc.mode = mode;
                     if mode == 2 {
-                        pc.mv = mv;
+                        pc.set_mv(mv);
                         pc.push_hist(mv as f32 / 3300.0);
                     } else if mode == 1 {
                         pc.in_val = kv.get("val").copied().unwrap_or(0) != 0;
@@ -690,7 +736,7 @@ impl WorkbenchApp {
             let pc = self.pin_ctrl.entry(pin.to_string()).or_insert_with(PinCtrlState::new);
             pc.mode = mode;
             if mode == 2 {
-                pc.mv = mv;
+                pc.set_mv(mv);
                 pc.push_hist(mv as f32 / 3300.0);
             } else if mode == 1 {
                 if let Some(i) = adc_idx {
@@ -703,8 +749,63 @@ impl WorkbenchApp {
                     pc.push_hist(if pc.in_val { 1.0 } else { 0.0 });
                 }
             }
-            let desc = match mode { 2 => format!("{:.2}V OUT", mv as f32 / 1000.0), 1 => "INPUT".into(), _ => "OFF (Hi-Z)".into() };
+            let (out_tab, pwm) = self.pin_ctrl.get(pin).map(|c| (c.out_tab, c.pwm)).unwrap_or((0, 0.0));
+            let desc = match mode {
+                2 if out_tab == 1 => format!("{:.0}% PWM OUT ({:.2}V)", pwm, mv as f32 / 1000.0),
+                2 => format!("{:.2}V OUT", mv as f32 / 1000.0),
+                1 => "INPUT".into(),
+                _ => "OFF (Hi-Z)".into(),
+            };
             self.log(format!("[sim-pin] {pin} -> {desc}"), LogKind::Hw);
+        }
+    }
+
+    fn set_servo_angle(&mut self, pin: &str, deg: u16) {
+        if !PIN_ORDER.contains(&pin) {
+            return;
+        }
+        if let Some(role) = self.i2s_owned_pins().get(pin).copied() {
+            self.toast(format!("{pin} is locked by I2S ({role}) — stop I2S first"), LogKind::Warn, 2400);
+            return;
+        }
+        let cur_mode = self.pin_ctrl.get(pin).map(|c| c.mode).unwrap_or(0);
+        if cur_mode == 1 {
+            self.toast(format!("Release Input on {pin} (set Off) before driving servo"), LogKind::Err, 2500);
+            return;
+        }
+        if !self.allow_pin_rate(pin) {
+            return;
+        }
+        let angle = deg.min(180);
+        let us = (500.0 + angle as f32 * (1900.0 / 180.0)).round() as u32;
+        if self.has_cdc() {
+            let res = self.host.lock().map_err(|_| ()).map(|mut st| backend::send_servo_cmd(&mut st, pin, Some(angle)));
+            match res {
+                Ok(Ok((reply, _kv))) => {
+                    let pc = self.pin_ctrl.entry(pin.to_string()).or_insert_with(PinCtrlState::new);
+                    pc.mode = 2;
+                    pc.out_tab = 2;
+                    pc.set_servo(angle);
+                    pc.push_hist(angle as f32 / 180.0);
+                    self.log(reply, LogKind::Sys);
+                }
+                Ok(Err((rl, err))) => {
+                    if rl {
+                        self.flag_rl(err);
+                    } else if err != "offline" {
+                        self.log(format!("[servo] {err}"), LogKind::Err);
+                        self.toast(err, LogKind::Err, 2500);
+                    }
+                }
+                Err(_) => {}
+            }
+        } else {
+            let pc = self.pin_ctrl.entry(pin.to_string()).or_insert_with(PinCtrlState::new);
+            pc.mode = 2;
+            pc.out_tab = 2;
+            pc.set_servo(angle);
+            pc.push_hist(angle as f32 / 180.0);
+            self.log(format!("[sim-servo] {pin} -> {angle}° ({us} us @ 50 Hz)"), LogKind::Hw);
         }
     }
 
@@ -1100,7 +1201,7 @@ impl WorkbenchApp {
                 else { self.toast("Code already formatted", LogKind::Sys, 1300); }
             }
             "snippets" => self.modal = Some(Modal::Snippets),
-            "funcs" => self.modal = Some(Modal::Functions { search: String::new(), cat: "Easy".into() }),
+            "funcs" => self.modal = Some(Modal::Functions { search: String::new(), cat: "All".into() }),
             "docs" => self.modal = Some(Modal::Docs { tab: "Pinout" }),
             "boards" => { self.spawn_board_scan(); self.modal = Some(Modal::Boards); }
             "examples" => {
@@ -1461,8 +1562,13 @@ impl WorkbenchApp {
                         if keys_btn.clicked() {
                             self.modal = Some(Modal::Shortcuts);
                         }
-                        if ui.add(egui::Button::new("Σ").min_size(Vec2::new(29.0, 29.0))).on_hover_text("Functions & Easy Words").clicked() {
-                            self.modal = Some(Modal::Functions { search: String::new(), cat: "Easy".into() });
+                        if ui.add(
+                            egui::Button::new(RichText::new("API").font(theme::mono_bold(10.0)).color(ICE))
+                                .fill(Color32::from_rgb(20, 30, 44))
+                                .stroke(Stroke::new(1.0_f32, ICE.linear_multiply(0.4)))
+                                .min_size(Vec2::new(40.0, 29.0)),
+                        ).on_hover_text("Functions, Keywords & Aliases (State, Pool, ring, Servo, Fogs)").clicked() {
+                            self.modal = Some(Modal::Functions { search: String::new(), cat: "All".into() });
                         }
                     });
                 });
@@ -1601,7 +1707,7 @@ impl WorkbenchApp {
                                                 self.toast("Formatted code", LogKind::Ok, 1500);
                                             }
                                             if item(ui, "Export Console Log", "", true) { self.show_miles = false; self.do_save_logs(); }
-                                            if item(ui, "Functions & Aliases", "", true) { self.show_miles = false; self.modal = Some(Modal::Functions { search: String::new(), cat: "Easy".into() }); }
+                                            if item(ui, "Functions & Aliases", "", true) { self.show_miles = false; self.modal = Some(Modal::Functions { search: String::new(), cat: "All".into() }); }
                                             if item(ui, "Docs & Pinout", "", true) { self.show_miles = false; self.modal = Some(Modal::Docs { tab: "Pinout" }); }
                                             if item(ui, "Shortcuts", "F1", true) { self.show_miles = false; self.modal = Some(Modal::Shortcuts); }
                                         });
@@ -1832,6 +1938,7 @@ impl WorkbenchApp {
                                 "ADC" => AMBER,
                                 "PIO" => VIOLET,
                                 "I2C" => GOLD,
+                                "SERVO" => Color32::from_rgb(56, 189, 248),
                                 _ => DIM,
                             };
                             let fill = if active { Color32::from_rgb(24, 34, 50) } else { Color32::TRANSPARENT };
@@ -1988,11 +2095,18 @@ impl WorkbenchApp {
                             return PadVisual { selected, mode: if pc.in_val { 1 } else { 2 }, mv: 0, pill: Some(pill) };
                         }
                         if pc.mode == 2 {
-                            return PadVisual { selected, mode: 3, mv: pc.mv, pill: Some(PadPillKind::Volts(pc.mv)) };
+                            let pill = match pc.out_tab {
+                                1 => PadPillKind::Pwm(pc.pwm.round() as u8),
+                                2 => PadPillKind::Servo(pc.servo_deg.min(180) as u8),
+                                _ => PadPillKind::Volts(pc.mv),
+                            };
+                            return PadVisual { selected, mode: 3, mv: pc.mv, pill: Some(pill) };
                         }
                     }
                     if let Some(sp) = sim_by.get(name) {
-                        if sp.pwm > 0.0 {
+                        if let Some(ang) = sp.servo_angle {
+                            return PadVisual { selected, mode: 3, mv: 0, pill: Some(PadPillKind::Servo(ang.round() as u8)) };
+                        } else if sp.pwm > 0.0 {
                             return PadVisual { selected, mode: 0, mv: 0, pill: Some(PadPillKind::Pwm(sp.pwm.round() as u8)) };
                         } else if sp.level {
                             return PadVisual { selected, mode: 0, mv: 0, pill: Some(PadPillKind::Hi) };
@@ -2008,7 +2122,8 @@ impl WorkbenchApp {
                 }
 
                 // True solid-depth hardware-z-buffered 3D XIAO RP2040 stage!
-                let actions = xiao3d::render_xiao_stage(ui, &mut self.xiao3d, 274.0, neo, rgb, left_vis, right_vis);
+                let stage_h = (ctx.screen_rect().height() * 0.28).clamp(224.0, 260.0);
+                let actions = xiao3d::render_xiao_stage(ui, &mut self.xiao3d, stage_h, neo, rgb, left_vis, right_vis);
                 for act in actions {
                     match act {
                         Xiao3dAction::ClickPad(name) => {
@@ -2032,24 +2147,28 @@ impl WorkbenchApp {
                     }
                 }
 
-                // Pin inspector strip
+                // Pin inspector strip (clean 2-row layout prevents crowding quick snippets)
                 let sel_name = self.selected_pin.clone();
                 let meta = data::pin_meta(&sel_name);
                 Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 5.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let gpio = meta.map(|m| m.gpio).unwrap_or("");
-                        let caps = meta.map(|m| m.caps).unwrap_or("XIAO RP2040");
-                        ui.label(RichText::new(format!("{sel_name} · {gpio}")).font(theme::mono_bold(10.5)).color(ICE));
-                        ui.label(RichText::new(caps).font(egui::FontId::monospace(9.5)).color(DIM));
-                        if let Some(m) = meta {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                for &(lbl, code) in m.snips.iter().rev() {
-                                    if ui.small_button(lbl).clicked() {
-                                        self.insert_snippet_inline(&format!("{code}\n"));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            let gpio = meta.map(|m| m.gpio).unwrap_or("");
+                            ui.label(RichText::new(format!("{sel_name} · {gpio}")).font(theme::mono_bold(10.5)).color(ICE));
+                            if let Some(m) = meta {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    for &(lbl, code) in m.snips.iter().rev() {
+                                        if ui.small_button(lbl).clicked() {
+                                            self.insert_snippet_inline(&format!("{code}\n"));
+                                        }
                                     }
-                                }
-                            });
-                        }
+                                });
+                            }
+                        });
+                        let caps = meta.map(|m| m.caps).unwrap_or("XIAO RP2040");
+                        ui.label(RichText::new(caps).font(egui::FontId::monospace(9.2)).color(DIM));
                     });
                 });
 
@@ -2286,6 +2405,7 @@ impl WorkbenchApp {
         let is_adc = data::is_adc_pin(&sel);
 
         let mut req_mode: Option<(u8, Option<u16>)> = None;
+        let mut req_servo: Option<u16> = None;
         let mut req_all_off = false;
 
         Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE_HI)).rounding(Rounding::same(9.0)).inner_margin(Margin::same(9.0)).show(ui, |ui| {
@@ -2310,41 +2430,131 @@ impl WorkbenchApp {
                 if cols[1].add_enabled(in_en, egui::Button::new(RichText::new("Input").font(theme::mono_bold(10.0)).color(if pc.mode == 1 { EMERALD } else { DIM })).fill(if pc.mode == 1 { Color32::from_rgb(12, 48, 38) } else { BG }).min_size(Vec2::new(cols[1].available_width(), 24.0))).clicked() {
                     req_mode = Some((1, None));
                 }
-                if cols[2].add_enabled(out_en, egui::Button::new(RichText::new("Output (V)").font(theme::mono_bold(10.0)).color(if pc.mode == 2 { GOLD } else { DIM })).fill(if pc.mode == 2 { Color32::from_rgb(64, 46, 14) } else { BG }).min_size(Vec2::new(cols[2].available_width(), 24.0))).clicked() {
-                    req_mode = Some((2, Some(pc.mv)));
+                if cols[2].add_enabled(out_en, egui::Button::new(RichText::new("Output").font(theme::mono_bold(10.0)).color(if pc.mode == 2 { GOLD } else { DIM })).fill(if pc.mode == 2 { Color32::from_rgb(64, 46, 14) } else { BG }).min_size(Vec2::new(cols[2].available_width(), 24.0))).clicked() {
+                    if pc.out_tab == 2 {
+                        req_servo = Some(pc.servo_deg);
+                    } else {
+                        req_mode = Some((2, Some(pc.mv)));
+                    }
                 }
             });
 
             if let Some(role) = i2s_role {
                 ui.label(RichText::new(format!("Locked by I2S ({role}). Stop I2S to change Input/Output.")).font(egui::FontId::monospace(9.5)).color(CORAL));
             } else if pc.mode == 2 {
-                ui.label(RichText::new(format!("Output active ({:.2} V). Input reading is locked — click Off first.", pc.mv as f32 / 1000.0)).font(egui::FontId::monospace(9.5)).color(CORAL));
-                let mut mv_f = pc.mv as f32;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Volts").font(egui::FontId::monospace(10.5)).color(DIM));
-                    let resp = ui.add(egui::Slider::new(&mut mv_f, 0.0..=3300.0).step_by(50.0).show_value(false));
-                    ui.label(RichText::new(format!("{:.2} V", mv_f / 1000.0)).font(theme::mono_bold(10.8)).color(GOLD));
-                    if resp.changed() {
-                        if let Some(e) = self.pin_ctrl.get_mut(&sel) { e.mv = mv_f.round() as u16; }
-                    }
-                    if resp.drag_stopped() {
-                        req_mode = Some((2, Some(mv_f.round() as u16)));
-                    }
+                // Output sub-tabs: Voltage, PWM duty, and 50 Hz Servo angle
+                let mut out_tab = self.pin_ctrl.get(&sel).map(|c| c.out_tab).unwrap_or(0);
+                Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(7.0)).inner_margin(Margin::same(2.0)).show(ui, |ui| {
+                    ui.columns(3, |cols| {
+                        for (idx, lbl, acc) in [(0u8, "Voltage", GOLD), (1u8, "PWM", GOLD), (2u8, "Servo", ICE)] {
+                            let act = out_tab == idx;
+                            let btn = cols[idx as usize].add(
+                                egui::Button::new(RichText::new(lbl).font(theme::mono_bold(10.0)).color(if act { acc } else { DIM }))
+                                    .fill(if act { if idx == 2 { Color32::from_rgb(18, 34, 52) } else { Color32::from_rgb(40, 32, 14) } } else { Color32::TRANSPARENT })
+                                    .stroke(Stroke::new(1.0_f32, if act { acc.linear_multiply(0.75) } else { Color32::TRANSPARENT }))
+                                    .min_size(Vec2::new(cols[idx as usize].available_width(), 23.0)),
+                            );
+                            if btn.clicked() && !act {
+                                out_tab = idx;
+                                if idx == 2 {
+                                    req_servo = Some(pc.servo_deg);
+                                }
+                            }
+                        }
+                    });
                 });
-                ui.horizontal(|ui| {
-                    for v in [0u16, 500, 1000, 1650, 2500, 3300] {
-                        let lbl = if v == 1650 { "1.65V".into() } else { format!("{:.1}V", v as f32 / 1000.0) };
-                        if ui.small_button(lbl).clicked() { req_mode = Some((2, Some(v))); }
-                    }
-                });
-                ui.columns(2, |cols| {
-                    let duty = (pc.mv as f32 * 100.0 / 3300.0).round() as u32;
-                    let method = if pc.mv == 0 || pc.mv >= 3300 { "Digital drive".into() } else { format!("PWM ~{duty}% @ 1 kHz") };
-                    info_box(&mut cols[0], "OUTPUT TARGET", &format!("{} mV", pc.mv), GOLD);
-                    info_box(&mut cols[1], "DRIVE METHOD", &method, TEXT);
-                });
+                if let Some(e) = self.pin_ctrl.get_mut(&sel) {
+                    e.out_tab = out_tab;
+                }
+                ui.add_space(3.0);
+                if out_tab == 2 {
+                    let pulse_us = pc.servo_us();
+                    ui.label(RichText::new(format!("Servo 50 Hz active on {sel} ({}° · {pulse_us} us). Input locked.", pc.servo_deg)).font(egui::FontId::monospace(9.2)).color(ICE));
+                    draw_servo_gauge(ui, pc.servo_deg as f32);
+                    let mut deg_f = pc.servo_deg as f32;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Angle").font(egui::FontId::monospace(10.2)).color(DIM));
+                        let resp = styled_track_slider(ui, &mut deg_f, 0.0..=180.0, 1.0, ICE);
+                        ui.label(RichText::new(format!("{:.0}°", deg_f)).font(theme::mono_bold(10.6)).color(ICE));
+                        if resp.changed() {
+                            if let Some(e) = self.pin_ctrl.get_mut(&sel) { e.set_servo(deg_f.round() as u16); }
+                        }
+                        if resp.drag_stopped() || resp.clicked() {
+                            req_servo = Some(deg_f.round() as u16);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for d in [0u16, 45, 90, 135, 180] {
+                            let active = pc.servo_deg == d;
+                            if ui.add(egui::Button::new(RichText::new(format!("{d}°")).font(egui::FontId::monospace(9.4)).color(if active { Color32::WHITE } else { DIM })).fill(if active { Color32::from_rgb(22, 46, 72) } else { BG })).clicked() {
+                                req_servo = Some(d);
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new("Detach").font(theme::mono_bold(9.4)).color(CORAL)).fill(CORAL_BG).stroke(Stroke::new(0.8_f32, CORAL.linear_multiply(0.5)))).clicked() {
+                                req_mode = Some((0, None));
+                            }
+                        });
+                    });
+                    ui.columns(2, |cols| {
+                        info_box(&mut cols[0], "SERVO ANGLE", &format!("{}°", pc.servo_deg), ICE);
+                        info_box(&mut cols[1], "PULSE · 50 Hz", &format!("{pulse_us} us / 20 ms"), TEXT);
+                    });
+                } else if out_tab == 1 {
+                    ui.label(RichText::new(format!("Output active ({:.2} V). Input reading is locked — click Off first.", pc.mv as f32 / 1000.0)).font(egui::FontId::monospace(9.5)).color(CORAL));
+                    let mut pct_f = pc.pwm;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Duty").font(egui::FontId::monospace(10.5)).color(DIM));
+                        let resp = styled_track_slider(ui, &mut pct_f, 0.0..=100.0, 1.0, GOLD);
+                        ui.label(RichText::new(format!("{:.0}%", pct_f)).font(theme::mono_bold(10.8)).color(GOLD));
+                        if resp.changed() {
+                            if let Some(e) = self.pin_ctrl.get_mut(&sel) { e.set_pwm(pct_f); }
+                        }
+                        if resp.drag_stopped() || resp.clicked() {
+                            req_mode = Some((2, Some((pct_f * 33.0).round() as u16)));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for v in [0u8, 10, 25, 50, 75, 100] {
+                            if ui.small_button(format!("{v}%")).clicked() {
+                                req_mode = Some((2, Some(v as u16 * 33)));
+                            }
+                        }
+                    });
+                    ui.columns(2, |cols| {
+                        info_box(&mut cols[0], "PWM DUTY", &format!("{:.0}%", pc.pwm), GOLD);
+                        info_box(&mut cols[1], "PWM OUTPUT · 1 kHz", &format!("{:.2} V · {} mV", pc.mv as f32 / 1000.0, pc.mv), TEXT);
+                    });
+                } else {
+                    ui.label(RichText::new(format!("Output active ({:.2} V). Input reading is locked — click Off first.", pc.mv as f32 / 1000.0)).font(egui::FontId::monospace(9.5)).color(CORAL));
+                    let mut mv_f = pc.mv as f32;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Volts").font(egui::FontId::monospace(10.5)).color(DIM));
+                        let resp = styled_track_slider(ui, &mut mv_f, 0.0..=3300.0, 50.0, GOLD);
+                        ui.label(RichText::new(format!("{:.2} V", mv_f / 1000.0)).font(theme::mono_bold(10.8)).color(GOLD));
+                        if resp.changed() {
+                            if let Some(e) = self.pin_ctrl.get_mut(&sel) { e.set_mv(mv_f.round() as u16); }
+                        }
+                        if resp.drag_stopped() || resp.clicked() {
+                            req_mode = Some((2, Some(mv_f.round() as u16)));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for v in [0u16, 500, 1000, 1650, 2500, 3300] {
+                            let lbl = if v == 1650 { "1.65V".into() } else { format!("{:.1}V", v as f32 / 1000.0) };
+                            if ui.small_button(lbl).clicked() { req_mode = Some((2, Some(v))); }
+                        }
+                    });
+                    ui.columns(2, |cols| {
+                        let duty = (pc.mv as f32 * 100.0 / 3300.0).round() as u32;
+                        let method = if pc.mv == 0 || pc.mv >= 3300 { "Digital drive".into() } else { format!("PWM ~{duty}% @ 1 kHz") };
+                        info_box(&mut cols[0], "OUTPUT TARGET", &format!("{} mV", pc.mv), GOLD);
+                        info_box(&mut cols[1], "DRIVE METHOD", &method, TEXT);
+                    });
+                }
             } else if pc.mode == 1 {
-                ui.label(RichText::new("Input active — Voltage output is locked. Click Off to send voltage.").font(egui::FontId::monospace(9.5)).color(EMERALD));
+                ui.label(RichText::new("Input active — Output/Servo is locked. Click Off first.").font(egui::FontId::monospace(9.5)).color(EMERALD));
                 ui.columns(2, |cols| {
                     let d_txt = if pc.in_val { "HIGH (1)" } else { "LOW (0)" };
                     let v_txt = if pc.in_mv >= 0 { format!("{:.2} V ({} mV)", pc.in_mv as f32 / 1000.0, pc.in_mv) } else { "Digital only".into() };
@@ -2353,12 +2563,13 @@ impl WorkbenchApp {
                 });
                 draw_sparkline(ui, &pc.hist, EMERALD, 30.0);
             } else {
-                ui.label(RichText::new("Select Input to read incoming data/voltage, or Output to send 0.00–3.30 V.").font(egui::FontId::monospace(9.6)).color(MUTE));
+                ui.label(RichText::new("Select Input to read data/voltage, or Output for 0–3.30 V, PWM%, or 50 Hz Servo.").font(egui::FontId::monospace(9.5)).color(MUTE));
             }
         });
 
         if req_all_off { self.release_all_pins(); }
-        if let Some((m, mv)) = req_mode { self.set_pin_mode(&sel, m, mv); }
+        if let Some(deg) = req_servo { self.set_servo_angle(&sel, deg); }
+        else if let Some((m, mv)) = req_mode { self.set_pin_mode(&sel, m, mv); }
 
         ui.add_space(4.0);
         Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
@@ -2377,11 +2588,15 @@ impl WorkbenchApp {
                     let gpio = data::pin_meta(name).map(|m| m.gpio).unwrap_or("");
                     let dir = if let Some(r) = ir { format!("I2S · {r}") }
                         else if c.map(|x| x.mode == 1).unwrap_or(false) { "IN (LIVE)".into() }
-                        else if c.map(|x| x.mode == 2).unwrap_or(false) { "OUT (LIVE)".into() }
+                        else if let Some(x) = c.filter(|x| x.mode == 2) {
+                            match x.out_tab { 1 => "OUT · PWM".into(), 2 => "OUT · SERVO".into(), _ => "OUT (LIVE)".into() }
+                        }
                         else { sp.map(|x| x.dir.clone()).unwrap_or_else(|| "HI-Z".into()) };
                     let val = if ir.is_some() { "LOCK".into() }
                         else if let Some(x) = c.filter(|x| x.mode == 1) { if x.in_mv >= 0 { format!("{:.2}V", x.in_mv as f32 / 1000.0) } else if x.in_val { "HIGH".into() } else { "LOW".into() } }
-                        else if let Some(x) = c.filter(|x| x.mode == 2) { format!("{:.2}V", x.mv as f32 / 1000.0) }
+                        else if let Some(x) = c.filter(|x| x.mode == 2) {
+                            match x.out_tab { 1 => format!("{:.0}% PWM", x.pwm), 2 => format!("{}°", x.servo_deg), _ => format!("{:.2}V", x.mv as f32 / 1000.0) }
+                        }
                         else { sp.map(|x| x.value.clone()).unwrap_or_else(|| "—".into()) };
                     let is_sel = self.selected_pin == name;
                     let on = ir.is_some() || c.map(|x| x.mode != 0).unwrap_or(false);
@@ -2391,7 +2606,9 @@ impl WorkbenchApp {
                     ui.label(RichText::new(gpio).font(egui::FontId::monospace(9.6)).color(MUTE));
                     let dir_col = if ir.is_some() { VIOLET }
                         else if c.map(|x| x.mode == 1).unwrap_or(false) { EMERALD }
+                        else if c.map(|x| x.mode == 2 && x.out_tab == 2).unwrap_or(false) { ICE }
                         else if c.map(|x| x.mode == 2).unwrap_or(false) { GOLD }
+                        else if sp.and_then(|x| x.servo_angle).is_some() { ICE }
                         else { DIM };
                     Frame::none().fill(dir_col.linear_multiply(0.14)).stroke(Stroke::new(0.8_f32, dir_col.linear_multiply(0.35))).rounding(Rounding::same(4.0)).inner_margin(Margin::symmetric(5.0, 0.5)).show(ui, |ui| {
                         ui.label(RichText::new(dir).font(theme::mono_bold(8.6)).color(dir_col));
@@ -2694,6 +2911,9 @@ impl WorkbenchApp {
                                 if f != self.code { self.code = f; self.dirty = true; self.toast("Formatted code (2-space indent)", LogKind::Ok, 1600); }
                                 else { self.toast("Code already formatted", LogKind::Sys, 1200); }
                             }
+                            if ui.add(egui::Button::new(RichText::new("API").font(theme::mono_bold(10.0)).color(ICE)).fill(Color32::from_rgb(18, 28, 42)).stroke(Stroke::new(0.8_f32, ICE.linear_multiply(0.35))).min_size(Vec2::new(36.0, 22.0))).on_hover_text("Functions, Keywords & Aliases").clicked() {
+                                self.modal = Some(Modal::Functions { search: String::new(), cat: "All".into() });
+                            }
                             if ui.add(egui::Button::new(RichText::new("Snippets").font(egui::FontId::monospace(10.0)).color(DIM)).fill(PANEL).min_size(Vec2::new(62.0, 22.0))).clicked() {
                                 self.modal = Some(Modal::Snippets);
                             }
@@ -2995,8 +3215,9 @@ impl WorkbenchApp {
                 // Status bar
                 Frame::none().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(10.0, 3.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let fn_tot = self.stats.as_ref().map(|s| s.total_functions).unwrap_or(62);
-                        let fn_bud = self.stats.as_ref().map(|s| s.budget).unwrap_or(200);
+                        let def_fn = s6vm::BUILTINS.len() + s6f0m::fogdata::builtin_fog_craft_count() + 2;
+                        let fn_tot = self.stats.as_ref().map(|s| s.total_functions).unwrap_or(def_fn);
+                        let fn_bud = self.stats.as_ref().map(|s| s.budget).unwrap_or(s6vm::FUNC_BUDGET);
                         ui.label(RichText::new(format!("Ln {}, Col {}  ·  {fn_tot} / {fn_bud} fn  ·  {} B", self.cur_line, self.cur_col, self.module_bytes)).font(egui::FontId::monospace(10.2)).color(DIM));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let pill_col = match self.exec_kind {
@@ -3030,20 +3251,126 @@ impl WorkbenchApp {
             Modal::Convert => "Convert Arduino / C++",
             Modal::ConvertResult(r) => if r.is_sketch { "Converted Sketch" } else { "Converted Fog" },
             Modal::Snippets => "Quick Code Snippets",
-            Modal::Functions { .. } => "Functions & Easy Words",
+            Modal::Functions { .. } => "Functions, Keywords & Aliases",
             Modal::Docs { .. } => "S6F0M Docs & Pinout",
             Modal::Shortcuts => "Keyboard Shortcuts",
             Modal::GoToLine { .. } => "Go to Line",
             Modal::FogView(_) => "Fog Library Source",
         };
         let mut open = true;
+        let win_w = if matches!(modal, Modal::Functions { .. }) { 740.0 } else { 540.0 };
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_width(540.0)
+            .default_width(win_w)
+            .fixed_size(if matches!(modal, Modal::Functions { .. }) { Vec2::new(740.0, 500.0) } else { Vec2::new(540.0, 460.0) })
             .show(ctx, |ui| {
+                // Keep search bar & category chips sticky above the scroll region in Functions modal.
+                if let Modal::Functions { search, cat } = &mut modal {
+                    ui.add(
+                        TextEdit::singleline(search)
+                            .hint_text("Search keywords (ring, State, Pool), aliases (Setup, repeat, turn), functions, or Fogs...")
+                            .desired_width(ui.available_width())
+                            .font(egui::FontId::monospace(10.6)),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(3.5, 3.5);
+                        ui.spacing_mut().button_padding = Vec2::new(6.0, 2.5);
+                        for name in std::iter::once("All").chain(FN_GROUPS.iter().map(|(k, _)| *k)) {
+                            let act = cat == name;
+                            let btn = egui::Button::new(
+                                RichText::new(name)
+                                    .font(theme::mono_bold(9.0))
+                                    .color(if act { Color32::WHITE } else { DIM }),
+                            )
+                            .fill(if act { Color32::from_rgb(24, 42, 66) } else { PANEL2 })
+                            .stroke(Stroke::new(1.0_f32, if act { ICE.linear_multiply(0.65) } else { LINE }))
+                            .rounding(Rounding::same(5.0));
+                            if ui.add(btn).clicked() {
+                                *cat = name.to_string();
+                            }
+                        }
+                    });
+                    ui.add_space(5.0);
+                    let q = search.trim().to_ascii_lowercase();
+                    ScrollArea::vertical().id_salt("funcs_scroll").max_height(412.0).show(ui, |ui| {
+                        let mut shown = 0usize;
+                        for &(g, items) in FN_GROUPS {
+                            if cat != "All" && q.is_empty() && cat != g { continue; }
+                            let matching: Vec<_> = items.iter().filter(|e| {
+                                q.is_empty()
+                                    || e.sig.to_ascii_lowercase().contains(&q)
+                                    || e.aliases.to_ascii_lowercase().contains(&q)
+                                    || e.doc.to_ascii_lowercase().contains(&q)
+                                    || g.to_ascii_lowercase().contains(&q)
+                            }).collect();
+                            if matching.is_empty() { continue; }
+                            ui.add_space(3.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(g.to_ascii_uppercase()).font(theme::mono_bold(9.2)).color(MUTE));
+                                ui.label(RichText::new(format!("({})", matching.len())).font(egui::FontId::monospace(8.6)).color(MUTE));
+                            });
+                            ui.add_space(2.0);
+                            for e in matching {
+                                shown += 1;
+                                let b_col = match e.badge {
+                                    "KW" => theme::TK_KW,
+                                    "OP" => VIOLET,
+                                    "ALIAS" => SAGE,
+                                    "EASY" => EMERALD,
+                                    "FOG" => theme::TK_FOG,
+                                    "PIN" => GOLD,
+                                    _ => theme::TK_FN,
+                                };
+                                Frame::none()
+                                    .fill(PANEL2)
+                                    .stroke(Stroke::new(0.8_f32, LINE))
+                                    .rounding(Rounding::same(7.0))
+                                    .inner_margin(Margin::symmetric(9.0, 5.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.5;
+                                                ui.horizontal_wrapped(|ui| {
+                                                    Frame::none()
+                                                        .fill(b_col.linear_multiply(0.14))
+                                                        .stroke(Stroke::new(0.8_f32, b_col.linear_multiply(0.45)))
+                                                        .rounding(Rounding::same(4.0))
+                                                        .inner_margin(Margin::symmetric(4.5, 0.5))
+                                                        .show(ui, |ui| {
+                                                            ui.label(RichText::new(e.badge).font(theme::mono_bold(8.0)).color(b_col));
+                                                        });
+                                                    ui.label(RichText::new(e.sig).font(theme::mono_bold(10.5)).color(TEXT));
+                                                    if !e.aliases.is_empty() {
+                                                        ui.label(RichText::new(format!("aka: {}", e.aliases)).font(egui::FontId::monospace(9.3)).color(ICE.linear_multiply(0.88)));
+                                                    }
+                                                });
+                                                ui.label(RichText::new(e.doc).font(egui::FontId::proportional(10.4)).color(DIM));
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if ui.add(
+                                                    egui::Button::new(RichText::new("Insert").font(theme::mono_bold(9.4)).color(ICE))
+                                                        .fill(Color32::from_rgb(18, 28, 42))
+                                                        .stroke(Stroke::new(0.8_f32, ICE.linear_multiply(0.35)))
+                                                        .min_size(Vec2::new(50.0, 22.0)),
+                                                ).clicked() {
+                                                    self.insert_snippet_inline(e.insert);
+                                                    keep = false;
+                                                }
+                                            });
+                                        });
+                                    });
+                            }
+                        }
+                        if shown == 0 {
+                            ui.label(RichText::new("No matching functions, keywords, or aliases.").color(MUTE));
+                        }
+                    });
+                } else {
                 ScrollArea::vertical().max_height(460.0).show(ui, |ui| match &mut modal {
                     Modal::Boards => {
                         ui.label(RichText::new("XIAO RP2040 boards are scanned automatically across USB and CDC ACM ports.").color(DIM));
@@ -3177,28 +3504,7 @@ impl WorkbenchApp {
                             });
                         }
                     }
-                    Modal::Functions { search, cat } => {
-                        ui.add(TextEdit::singleline(search).hint_text("Search functions, aliases, shortcuts...").desired_width(ui.available_width()));
-                        ui.horizontal_wrapped(|ui| {
-                            for name in std::iter::once("All").chain(FN_GROUPS.iter().map(|(k, _)| *k)) {
-                                if ui.selectable_label(cat == name, name).clicked() {
-                                    *cat = name.to_string();
-                                }
-                            }
-                        });
-                        let q = search.trim().to_ascii_lowercase();
-                        ui.add_space(4.0);
-                        for &(g, items) in FN_GROUPS {
-                            if cat != "All" && q.is_empty() && cat != g { continue; }
-                            for &(sig, doc, ins) in items {
-                                if !q.is_empty() && !sig.to_ascii_lowercase().contains(&q) && !doc.to_ascii_lowercase().contains(&q) { continue; }
-                                if ui.selectable_label(false, RichText::new(format!("{sig}  —  {doc}")).font(egui::FontId::monospace(10.5)).color(ICE)).clicked() {
-                                    self.insert_snippet_inline(ins);
-                                    keep = false;
-                                }
-                            }
-                        }
-                    }
+                    Modal::Functions { .. } => {}
                     Modal::Docs { tab } => {
                         ui.horizontal(|ui| {
                             for t in ["Pinout", "Guide", "Protocol", "About"] {
@@ -3216,26 +3522,29 @@ impl WorkbenchApp {
                                 kv(ui, "D8 / D9 / D10", "GPIO2 SCK · GPIO4 MISO · GPIO3 MOSI");
                                 kv(ui, "Onboard RGB LED", "LEDR 17 · LEDG 16 · LEDB 25 (active-LOW PWM)");
                                 kv(ui, "Onboard NeoPixel", "NEOPIX GPIO12 (PIO0 800 kHz) · NEOPWR GPIO11");
+                                kv(ui, "Servo Default", "D10 (GPIO3, PWM1B) · 50 Hz / 500..2400 us (D0..D10 supported)");
                                 kv(ui, "I2S Presets (PIO1)", "D0/D1/D2 · D8/D10/D9 · D4/D5/D10");
                             }
                             "Guide" => {
-                                ui.label("Pure-Rust S6F0M compiles to S6F1 bytecode and runs offline on the direct-register RP2040 VM.");
-                                ui.code("Setup {\n  println(\"Hello XIAO!\")\n  neo(0, 200, 255)\n  rgb(80, 0, 100)\n}\n\nForever {\n  blinkled(2, 150, 150)\n  sleep(800)\n}");
-                                ui.label("Only explicitly saved files reload on launch. Unsaved drafts are never restored.");
+                                ui.label("Pure-Rust S6F0M compiles to S6F1 bytecode and runs offline on the direct-register RP2040 VM (48 built-ins + 21 Fog helpers = 69/200 API).");
+                                ui.code("use Servo\n\nState {                # alias: Setup / Start\n  attach(D10)\n  println(\"Hello XIAO!\")\n  neo(0, 200, 255)\n}\n\nPool {                 # alias: Forever\n  ring 3 as i {        # alias: repeat 3 as i\n    turn(D10, i * 60)\n    rest(300ms)        # alias: sleep / wait / delay\n  }\n}");
+                                ui.label("Click API in the topbar or editor toolbar to search every keyword, alias, built-in, and Fog helper.");
                             }
                             "Protocol" => {
                                 kv(ui, "USB CDC Console", "VID 2e8a · PID 000a · 115200 8N1");
                                 kv(ui, "BOOTSEL Touch", "Open serial at 1200 baud");
                                 kv(ui, "Live LED Control", "@s6 light rgb|neo R G B · @s6 run · @s6 info");
                                 kv(ui, "Live Pin I/O", "@s6 pin in|out|off D0..D10 [mV] · off all · poll");
+                                kv(ui, "Live Servo (50 Hz)", "@s6 servo D0..D10 <0..180> · @s6 servo off D0..D10");
                                 kv(ui, "PIO1 I2S Audio", "@s6 i2s start <p> <rate> <hz> <vol> <wave> · stop");
-                                kv(ui, "Rate Limits", "Pins: 100 ms / 8 per s · I2S: 150 ms");
+                                kv(ui, "Rate Limits", "Pins/Servo: 100 ms / 8 per s · I2S: 150 ms");
                             }
                             _ => {
                                 kv(ui, "Workbench", &format!("v{} (100% Pure Rust · eframe + glow 3D)", data::VERSION));
                                 kv(ui, "HTML / CSS / JS", "0 bytes — zero WebView");
+                                kv(ui, "API Budget", &format!("{} built-ins + {} Fog helpers / {}", s6vm::BUILTINS.len(), s6f0m::fogdata::builtin_fog_craft_count(), s6vm::FUNC_BUDGET));
                                 kv(ui, "Embedded Examples", &format!("{} integrated offline", EXAMPLES.len()));
-                                kv(ui, "Embedded Fogs", &format!("{} integrated offline", self.fogs.len()));
+                                kv(ui, "Embedded Fogs", &format!("{} built-in pure S6F0M Fogs", self.fogs.len()));
                             }
                         }
                     }
@@ -3264,6 +3573,7 @@ impl WorkbenchApp {
                         }
                     }
                 });
+                }
             });
         if open && keep && self.modal.is_none() {
             self.modal = Some(modal);
@@ -3518,6 +3828,128 @@ fn meter_card(ui: &mut Ui, label: &str, val: &str, frac: f32, col: Color32) {
         let w = (tr.width() * frac.clamp(0.01, 1.0)).max(4.0);
         ui.painter().rect_filled(Rect::from_min_size(tr.min, Vec2::new(w, tr.height())), Rounding::same(99.0), col);
     });
+}
+
+fn styled_track_slider(
+    ui: &mut Ui,
+    val: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f64,
+    accent: Color32,
+) -> egui::Response {
+    let w = (ui.available_width() - 56.0).clamp(110.0, 280.0);
+    let h = 20.0;
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+    let lo = *range.start();
+    let hi = *range.end();
+    if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - (rect.left() + 8.0)) / (rect.width() - 16.0).max(1.0)).clamp(0.0, 1.0);
+            let raw = lo + t * (hi - lo);
+            let s = step as f32;
+            let next = if s > 0.0 { ((raw / s).round() * s).clamp(lo, hi) } else { raw };
+            if (next - *val).abs() > 1e-4 {
+                *val = next;
+                resp.mark_changed();
+            }
+        }
+    }
+    let frac = ((*val - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0);
+    let track_y = rect.center().y;
+    let x0 = rect.left() + 8.0;
+    let x1 = rect.right() - 8.0;
+    let kx = x0 + frac * (x1 - x0);
+    let p = ui.painter();
+    p.rect_filled(Rect::from_min_max(Pos2::new(x0, track_y - 3.0), Pos2::new(x1, track_y + 3.0)), Rounding::same(3.0), Color32::from_rgb(7, 10, 15));
+    p.rect_stroke(Rect::from_min_max(Pos2::new(x0, track_y - 3.0), Pos2::new(x1, track_y + 3.0)), Rounding::same(3.0), Stroke::new(0.9_f32, LINE_HI));
+    if kx > x0 + 1.0 {
+        p.rect_filled(Rect::from_min_max(Pos2::new(x0, track_y - 3.0), Pos2::new(kx, track_y + 3.0)), Rounding::same(3.0), accent.linear_multiply(0.85));
+    }
+    let kc = Pos2::new(kx, track_y);
+    p.circle_filled(kc, 7.2, accent.linear_multiply(0.28));
+    p.circle_filled(kc, 5.6, Color32::from_rgb(240, 246, 252));
+    p.circle_stroke(kc, 5.6, Stroke::new(1.5_f32, accent));
+    resp
+}
+
+fn draw_servo_gauge(ui: &mut Ui, deg: f32) {
+    let h = 82.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(180.0), h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, Rounding::same(8.0), Color32::from_rgb(7, 10, 15));
+    p.rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.0_f32, LINE));
+
+    let center = Pos2::new(rect.center().x, rect.bottom() - 12.0);
+    let rad = (rect.height() - 40.0).min(rect.width() * 0.30).max(32.0);
+    let a = deg.clamp(0.0, 180.0);
+
+    // Base semicircle track (180° left -> 0° right)
+    let segs = 36usize;
+    let mut track_pts = Vec::with_capacity(segs + 1);
+    let mut fill_pts = Vec::new();
+    for i in 0..=segs {
+        let frac = i as f32 / segs as f32;
+        let ang_deg = frac * 180.0;
+        let theta = std::f32::consts::PI - frac * std::f32::consts::PI;
+        let pt = Pos2::new(center.x + rad * theta.cos(), center.y - rad * theta.sin());
+        track_pts.push(pt);
+        if ang_deg <= a {
+            fill_pts.push(pt);
+        }
+    }
+    p.add(egui::Shape::line(track_pts, Stroke::new(4.8_f32, PANEL3)));
+    let cur_theta = std::f32::consts::PI - (a / 180.0) * std::f32::consts::PI;
+    let tip = Pos2::new(center.x + rad * cur_theta.cos(), center.y - rad * cur_theta.sin());
+    fill_pts.push(tip);
+    if fill_pts.len() >= 2 {
+        p.add(egui::Shape::line(fill_pts, Stroke::new(4.8_f32, ICE)));
+    }
+
+    // Major ticks (0, 45, 90, 135, 180)
+    for t in [0u16, 45, 90, 135, 180] {
+        let th = std::f32::consts::PI - (t as f32 / 180.0) * std::f32::consts::PI;
+        let r0 = rad - 6.5;
+        let r1 = rad + 5.0;
+        p.line_segment(
+            [
+                Pos2::new(center.x + r0 * th.cos(), center.y - r0 * th.sin()),
+                Pos2::new(center.x + r1 * th.cos(), center.y - r1 * th.sin()),
+            ],
+            Stroke::new(1.1_f32, if t == 90 { GOLD.linear_multiply(0.75) } else { LINE_HI }),
+        );
+        let lr = rad + 13.5;
+        p.text(
+            Pos2::new(center.x + lr * th.cos(), center.y - lr * th.sin()),
+            Align2::CENTER_CENTER,
+            format!("{t}°"),
+            egui::FontId::monospace(8.2),
+            MUTE,
+        );
+    }
+
+    // Horn needle + pivot hub
+    let n_tip = Pos2::new(center.x + (rad - 2.0) * cur_theta.cos(), center.y - (rad - 2.0) * cur_theta.sin());
+    p.line_segment([center, n_tip], Stroke::new(2.4_f32, GOLD));
+    p.circle_filled(n_tip, 3.0, ICE);
+    p.circle_filled(center, 5.8, PANEL3);
+    p.circle_stroke(center, 5.8, Stroke::new(1.2_f32, ICE.linear_multiply(0.8)));
+    p.circle_filled(center, 2.2, GOLD);
+
+    let us = (500.0 + a * (1900.0 / 180.0)).round() as u32;
+    p.text(
+        Pos2::new(rect.left() + 10.0, rect.top() + 8.0),
+        Align2::LEFT_TOP,
+        "SERVO HORN",
+        theme::mono_bold(8.5),
+        MUTE,
+    );
+    p.text(
+        Pos2::new(rect.right() - 10.0, rect.top() + 8.0),
+        Align2::RIGHT_TOP,
+        format!("{a:.0}° · {us} us"),
+        theme::mono_bold(9.2),
+        ICE,
+    );
 }
 
 fn draw_sparkline(ui: &mut Ui, vals: &VecDeque<f32>, color: Color32, height: f32) {

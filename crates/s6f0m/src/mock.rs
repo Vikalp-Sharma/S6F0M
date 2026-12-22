@@ -11,11 +11,12 @@ struct PinSim {
     mode: Option<PinMode>,
     level: bool,
     pwm: f32,
+    servo_angle: Option<f32>,
 }
 
 impl Default for PinSim {
     fn default() -> Self {
-        PinSim { mode: None, level: false, pwm: 0.0 }
+        PinSim { mode: None, level: false, pwm: 0.0, servo_angle: None }
     }
 }
 
@@ -138,9 +139,20 @@ impl MockBoard {
     pub fn pin_snapshot(&self) -> Vec<(u8, u8, bool, f32)> {
         let mut out = Vec::new();
         for (pin, sim) in self.pins.iter().enumerate() {
-            if sim.mode.is_some() || sim.pwm > 0.0 {
+            if sim.mode.is_some() || sim.pwm > 0.0 || sim.servo_angle.is_some() {
                 let mode = sim.mode.unwrap_or(PinMode::Drive);
                 out.push((pin as u8, mode as u8, sim.level, sim.pwm));
+            }
+        }
+        out
+    }
+
+    /// Active servo angle snapshot as (pin, angle_degrees).
+    pub fn servo_snapshot(&self) -> Vec<(u8, f32)> {
+        let mut out = Vec::new();
+        for (pin, sim) in self.pins.iter().enumerate() {
+            if let Some(a) = sim.servo_angle {
+                out.push((pin as u8, a));
             }
         }
         out
@@ -226,6 +238,7 @@ impl Board for MockBoard {
     fn gpio_mode(&mut self, pin: u8, mode: PinMode) -> BResult<()> {
         self.check_pin(pin)?;
         self.pins[pin as usize].mode = Some(mode);
+        self.pins[pin as usize].servo_angle = None;
         self.hw(&format!("knot {} {}", pin_label(pin), mode_name(mode)));
         Ok(())
     }
@@ -235,6 +248,7 @@ impl Board for MockBoard {
         // Writing a pin makes it an output even when knot(..., drive) was omitted.
         self.pins[pin as usize].mode = Some(PinMode::Drive);
         self.pins[pin as usize].level = high;
+        self.pins[pin as usize].servo_angle = None;
         self.hw(&format!("lume {} {}", pin_label(pin), if high { "on" } else { "off" }));
         Ok(())
     }
@@ -268,6 +282,7 @@ impl Board for MockBoard {
         };
         self.pins[pin as usize].mode = Some(PinMode::Drive);
         self.pins[pin as usize].pwm = p;
+        self.pins[pin as usize].servo_angle = None;
         self.hw(&format!("glow {} {}%", pin_label(pin), num(p)));
         Ok(())
     }
@@ -275,7 +290,30 @@ impl Board for MockBoard {
     fn pwm_stop(&mut self, pin: u8) -> BResult<()> {
         self.check_pin(pin)?;
         self.pins[pin as usize].pwm = 0.0;
+        self.pins[pin as usize].servo_angle = None;
         self.hw(&format!("dim {}", pin_label(pin)));
+        Ok(())
+    }
+
+    fn servo_write(&mut self, pin: u8, angle: f32) -> BResult<()> {
+        self.check_pin(pin)?;
+        if is_led_pin(pin) || pin == 11 || pin == 12 {
+            return Err("servo needs an edge pin (D0..D10)");
+        }
+        let a = if angle.is_finite() { angle.clamp(0.0, 180.0) } else { 90.0 };
+        let pulse_us = (500.0 + a * (1900.0 / 180.0)).round() as u32;
+        self.pins[pin as usize].mode = Some(PinMode::Drive);
+        self.pins[pin as usize].pwm = 0.0;
+        self.pins[pin as usize].servo_angle = Some(a);
+        self.hw(&format!("servo {} {}° ({pulse_us} us @ 50 Hz)", pin_label(pin), num(a)));
+        Ok(())
+    }
+
+    fn servo_stop(&mut self, pin: u8) -> BResult<()> {
+        self.check_pin(pin)?;
+        self.pins[pin as usize].servo_angle = None;
+        self.pins[pin as usize].pwm = 0.0;
+        self.hw(&format!("servooff {}", pin_label(pin)));
         Ok(())
     }
 

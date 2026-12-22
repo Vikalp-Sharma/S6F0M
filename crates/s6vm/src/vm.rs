@@ -1298,6 +1298,19 @@ impl<'a> Vm<'a> {
                 self.sp = base;
                 self.push(Value::Num(sin_deg(deg + 90.0)))?;
             }
+            NativeId::Servo => {
+                let pin = self.pin_from(self.num_at(base, 0)?)?;
+                let angle = self.num_at(base, 1)?;
+                self.sp = base;
+                board.servo_write(pin, angle).map_err(|m| self.fail(m))?;
+                self.push(Value::Unit)?;
+            }
+            NativeId::Servooff => {
+                let pin = self.pin_from(self.num_at(base, 0)?)?;
+                self.sp = base;
+                board.servo_stop(pin).map_err(|m| self.fail(m))?;
+                self.push(Value::Unit)?;
+            }
         }
         Ok(())
     }

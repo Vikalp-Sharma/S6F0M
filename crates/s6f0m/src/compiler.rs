@@ -146,7 +146,7 @@ impl<'a> Loader<'a> {
                         from_file,
                         sp.line,
                         sp.col,
-                        format!("cannot find Fog '{name}'. Put {name}.fog next to the program or in ./fogs/, or use a built-in Fog (Halo, Beacon, Npxlm)"),
+                        format!("cannot find Fog '{name}'. Put {name}.fog next to the program or in ./fogs/, or use a built-in Fog (Halo, Beacon, Npxlm, Thermo, Servo)"),
                     )
                 })?;
                 let src = fs::read_to_string(&path).map_err(|e| {
@@ -456,7 +456,7 @@ fn constant_value(name: &str) -> Option<f32> {
     })
 }
 
-/// Friendly aliases for the 46 built-ins. They compile to the same native
+/// Friendly aliases for the 48 built-ins. They compile to the same native
 /// calls, so the function budget and bytecode stay unchanged.
 fn builtin_alias(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -466,6 +466,8 @@ fn builtin_alias(name: &str) -> Option<&'static str> {
         "micros" | "us" => "mote",
         "reset" | "restart" => "reboot",
         "pwm" => "glow",
+        "servowrite" | "servoangle" | "turn" => "servo",
+        "servodetach" | "servostop" => "servooff",
         "rgb" => "tint",
         "analog" | "adc" => "sense",
         "voltage" | "mv" => "volt",
@@ -1204,9 +1206,9 @@ mod tests {
     fn compiles_minimal_program() {
         let src = "State { knot(D0, drive) }\nPool { flip(D0) rest(500ms) }\n";
         let out = compile_source(src, Some("test.s6"), &base(), &[]).unwrap();
-        assert_eq!(out.stats.api_functions, 60);
+        assert_eq!(out.stats.api_functions, 69);
         assert_eq!(out.stats.program_crafts, 0);
-        assert_eq!(out.stats.total_functions, 62);
+        assert_eq!(out.stats.total_functions, 71);
         assert!(Module::parse(&out.module).is_ok());
     }
 
@@ -1247,11 +1249,32 @@ mod tests {
         let out = compile_source(src, Some("test.s6"), &base(), &[]).unwrap();
         assert_eq!(out.stats.fog_functions_used, 12);
         assert_eq!(out.stats.program_crafts, 0);
-        assert_eq!(out.stats.total_functions, 74);
+        assert_eq!(out.stats.total_functions, 83);
         for name in ["pxlcolor", "pxlwrite", "pxlrgb", "pwmcolor", "pwmwrite", "pwmrgb"] {
             assert!(out.craft_names.contains(&name.to_string()), "{name}");
         }
         assert!(Module::parse(&out.module).is_ok());
+    }
+
+    #[test]
+    fn loads_builtin_thermo_and_servo_fogs() {
+        let src = "use Thermo\nuse Servo\nState { begin() attach(D10) turn(D10, 45) }\nPool { hold c = readtempc() steer(D10, 120) detach(D10) rest(100) }\n";
+        let out = compile_source(src, Some("servo_thermo.s6"), &base(), &[]).unwrap();
+        assert_eq!(out.stats.fog_functions_used, 7);
+        assert_eq!(out.stats.program_crafts, 0);
+        assert_eq!(out.stats.total_functions, 78);
+        let mut board = crate::MockBoard::new(true);
+        board.add_i2c_device(0x18);
+        board.set_reg(0x18, 0x05, 0x01);
+        board.set_reg(0x18, 0x06, 0x98);
+        let mut vm = Vm::new(&out.module).unwrap();
+        vm.run(&mut board, vm.init_idx, &[]).unwrap();
+        vm.run(&mut board, vm.state_idx.unwrap(), &[]).unwrap();
+        assert_eq!(board.servo_snapshot(), vec![(3, 45.0)]);
+        vm.run(&mut board, vm.pool_idx.unwrap(), &[]).unwrap();
+        assert!(board.servo_snapshot().is_empty());
+        let log = board.take_output();
+        assert!(log.contains("servo D10/MOSI 45°") && log.contains("servo D10/MOSI 120°") && log.contains("servooff D10/MOSI"), "{log}");
     }
 
     #[test]
@@ -1273,8 +1296,8 @@ Pool {
 }
 "#;
         let out = compile_source(src, Some("easy_ext.s6"), &base(), &[]).unwrap();
-        assert_eq!(out.stats.api_functions, 60);
-        assert_eq!(out.stats.total_functions, 62);
+        assert_eq!(out.stats.api_functions, 69);
+        assert_eq!(out.stats.total_functions, 71);
         let mut board = crate::MockBoard::new(true);
         board.set_adc(26, 2048.0);
         let mut vm = Vm::new(&out.module).unwrap();

@@ -182,6 +182,8 @@ pub enum NativeId {
     Root = 43,
     Sine = 44,
     Cosine = 45,
+    Servo = 46,
+    Servooff = 47,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,6 +244,8 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin { id: NativeId::Root, name: "root", min: 1, max: 1, sig: "root(x)", doc: "Square root." },
     Builtin { id: NativeId::Sine, name: "sine", min: 1, max: 1, sig: "sine(degrees)", doc: "Sine of an angle in degrees, -1..1." },
     Builtin { id: NativeId::Cosine, name: "cosine", min: 1, max: 1, sig: "cosine(degrees)", doc: "Cosine of an angle in degrees, -1..1." },
+    Builtin { id: NativeId::Servo, name: "servo", min: 2, max: 2, sig: "servo(pin, angle)", doc: "Drive a hobby servo with 50 Hz PWM (500..2400 us) at 0..180 degrees." },
+    Builtin { id: NativeId::Servooff, name: "servooff", min: 1, max: 1, sig: "servooff(pin)", doc: "Detach a servo, stop its 50 Hz pulse, and restore the PWM slice to 1 kHz if free." },
 ];
 
 pub fn builtin_by_name(name: &str) -> Option<&'static Builtin> {

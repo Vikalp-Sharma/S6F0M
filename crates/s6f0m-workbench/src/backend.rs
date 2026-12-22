@@ -13,7 +13,7 @@ use s6vm::vm::fmt_num;
 use s6vm::{Module, Vm};
 use serde_json::{json, Value};
 
-use crate::data::{DEFAULT_SOURCE, THERMO_FOG};
+use crate::data::DEFAULT_SOURCE;
 use crate::theme::hsv_to_rgb;
 
 #[derive(Clone, Debug)]
@@ -44,6 +44,7 @@ pub struct PinSimRow {
     pub value: String,
     pub level: bool,
     pub pwm: f32,
+    pub servo_angle: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -164,6 +165,8 @@ pub enum PinPollValue {
     In { val: bool, mv: i32 },
     #[allow(dead_code)]
     Out { mv: i32 },
+    #[allow(dead_code)]
+    Servo { angle: u16 },
     I2s,
 }
 
@@ -237,10 +240,6 @@ pub fn instance_socket() -> PathBuf {
 pub fn ensure_builtin_project_fogs(dir: &Path) {
     let fogs = dir.join("fogs");
     let _ = fs::create_dir_all(&fogs);
-    let thermo = fogs.join("Thermo.fog");
-    if !thermo.exists() {
-        let _ = fs::write(&thermo, THERMO_FOG);
-    }
 }
 
 pub fn with_mfbs(name: &str) -> String {
@@ -426,8 +425,12 @@ fn pin_short_name(pin: u8) -> String {
 
 fn collect_pins(board: &MockBoard) -> Vec<PinSimRow> {
     let mut pins = Vec::new();
+    let servo_map: HashMap<u8, f32> = board.servo_snapshot().into_iter().collect();
     for (pin, mode, level, pwm) in board.pin_snapshot() {
-        let (dir, value) = if pwm > 0.0 {
+        let servo_angle = servo_map.get(&pin).copied();
+        let (dir, value) = if let Some(ang) = servo_angle {
+            ("OUT · SERVO".to_string(), format!("{}°", fnum(ang)))
+        } else if pwm > 0.0 {
             ("OUT · PWM".to_string(), format!("{}%", fnum(pwm)))
         } else {
             let lvl = if level { "HIGH" } else { "LOW" };
@@ -446,6 +449,7 @@ fn collect_pins(board: &MockBoard) -> Vec<PinSimRow> {
             value,
             level,
             pwm,
+            servo_angle,
         });
     }
     if let Some((pin, count, _bright)) = board.neo_snapshot() {
@@ -456,6 +460,7 @@ fn collect_pins(board: &MockBoard) -> Vec<PinSimRow> {
             value: format!("{count} px"),
             level: false,
             pwm: 0.0,
+            servo_angle: None,
         });
     }
     pins
@@ -1318,6 +1323,28 @@ pub fn send_pin_cmd(st: &mut HostState, action: &str, pin: &str, mv: u16) -> Res
     Ok((reply, kv))
 }
 
+pub fn send_servo_cmd(st: &mut HostState, pin: &str, angle: Option<u16>) -> Result<(String, HashMap<String, i32>), (bool, String)> {
+    let pin = pin.to_ascii_uppercase();
+    if !is_valid_d_pin(&pin) {
+        return Err((false, format!("Invalid pin '{pin}' (use D0..D10)")));
+    }
+    check_pin_rate_limit(st, &pin).map_err(|m| (true, m))?;
+    if st.serial.is_none() && xiao_cdc_path().is_none() {
+        return Err((false, "offline".into()));
+    }
+    let line = match angle {
+        Some(deg) => format!("@s6 servo {pin} {}\n", deg.min(180)),
+        None => format!("@s6 servo off {pin}\n"),
+    };
+    let (_path, reply) = cdc_transact(st, &line, "[s6f0m] pin ", 400).map_err(|e| (false, e))?;
+    if reply.starts_with("[s6f0m] err:") {
+        let err = reply.trim_start_matches("[s6f0m] err:").trim().to_string();
+        let rl = err.to_ascii_lowercase().contains("rate limit");
+        return Err((rl, err));
+    }
+    Ok((reply.clone(), parse_pin_kv(&reply)))
+}
+
 pub fn poll_pins_live(st: &mut HostState) -> Option<HashMap<String, PinPollValue>> {
     if st.serial.is_none() && xiao_cdc_path().is_none() {
         return None;
@@ -1341,6 +1368,11 @@ pub fn poll_pins_live(st: &mut HostState) -> Option<HashMap<String, PinPollValue
                 "out" => {
                     map.insert(parts[0].to_string(), PinPollValue::Out {
                         mv: parts[2].parse::<i32>().unwrap_or(0),
+                    });
+                }
+                "servo" => {
+                    map.insert(parts[0].to_string(), PinPollValue::Servo {
+                        angle: parts[2].parse::<u16>().unwrap_or(90).min(180),
                     });
                 }
                 "i2s" => {
@@ -1406,6 +1438,10 @@ pub fn self_test() -> i32 {
             eprintln!("self-test thermo.s6 did not print 25.5: {}", r.log);
             all_ok = false;
         }
+        if ex.file == "servo.s6" && !r.log.contains("servo D10/MOSI") {
+            eprintln!("self-test servo.s6 did not trace servo pulses on D10: {}", r.log);
+            all_ok = false;
+        }
     }
     let sim = SimConfig::default();
     let run = run_sim(&dir, DEFAULT_SOURCE, "rgb.mfbs", 2, &sim, None);
@@ -1431,6 +1467,8 @@ pub fn self_test() -> i32 {
     let rl_ok = check_pin_rate_limit(&mut st, "D0").is_ok() && check_pin_rate_limit(&mut st, "D0").is_err();
     let kv = parse_pin_kv("[s6f0m] pin D0 in val=1 raw=2048 mv=1650");
     let kv_ok = kv.get("val") == Some(&1) && kv.get("mv") == Some(&1650);
+    let servo_kv = parse_pin_kv("[s6f0m] pin D10 servo angle=90 us=1450");
+    let servo_ok = servo_kv.get("angle") == Some(&90) && servo_kv.get("us") == Some(&1450);
     let uf2 = compile_in_dir(DEFAULT_SOURCE, "rgb.mfbs", &dir)
         .ok()
         .and_then(|c| build_firmware(&c.module).ok())
@@ -1439,14 +1477,14 @@ pub fn self_test() -> i32 {
     let total = run.stats.as_ref().map(|s| s.total_functions).unwrap_or(0);
     let ram = run.memory.as_ref().map(|m| m.ram_used_kb).unwrap_or(0.0);
     println!(
-        "self-test: native_rust=true html_bytes=0 run_ok={} examples_ok={all_ok} examples={} log_lines={} pins={} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} lights_ok={lights_ok} rl_ok={rl_ok} kv_ok={kv_ok}",
+        "self-test: native_rust=true html_bytes=0 run_ok={} examples_ok={all_ok} examples={} log_lines={} pins={} functions={total} ram_kb={ram:.1} uf2_bytes={uf2} lights_ok={lights_ok} rl_ok={rl_ok} kv_ok={kv_ok} servo_ok={servo_ok}",
         run.ok,
         crate::data::EXAMPLES.len(),
         run.log.lines().count(),
         run.pins.len()
     );
     let _ = fs::remove_dir_all(&dir);
-    if run.ok && all_ok && total > 0 && !run.pins.is_empty() && uf2 > 0 && lights_ok && rl_ok && kv_ok {
+    if run.ok && all_ok && total > 0 && !run.pins.is_empty() && uf2 > 0 && lights_ok && rl_ok && kv_ok && servo_ok {
         0
     } else {
         1

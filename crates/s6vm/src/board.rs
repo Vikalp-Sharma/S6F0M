@@ -36,6 +36,17 @@ pub trait Board {
     fn pwm_write(&mut self, pin: u8, percent: f32) -> BResult<()>;
     fn pwm_stop(&mut self, pin: u8) -> BResult<()>;
 
+    /// Drive a standard 50 Hz hobby servo (500..2400 us pulse) at 0..180 degrees.
+    fn servo_write(&mut self, pin: u8, angle: f32) -> BResult<()> {
+        let _ = (pin, angle);
+        Err("servo is not supported on this board")
+    }
+    /// Detach a servo and stop generating 50 Hz pulses on `pin`.
+    fn servo_stop(&mut self, pin: u8) -> BResult<()> {
+        let _ = pin;
+        Ok(())
+    }
+
     /// Raw 12-bit ADC value (0..4095) for D0/A0..D3/A3.
     fn adc_read(&mut self, pin: u8) -> BResult<f32>;
     /// RP2040 on-die temperature sensor in degrees Celsius.

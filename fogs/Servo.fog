@@ -1,0 +1,44 @@
+Fog Servo {
+  # Hobby servo library written in pure S6F0M (50 Hz PWM, 500..2400 us pulse).
+  # Typical wiring: signal -> D10 (GPIO3), VCC -> 5V, GND -> GND.
+  # Call detach(pin) to stop pulses and free the PWM slice back to 1 kHz.
+
+  craft attach(pin) {
+    servo(pin, 90)
+  }
+
+  craft center(pin) {
+    servo(pin, 90)
+  }
+
+  craft steer(pin, angle) {
+    servo(pin, bind(angle, 0, 180))
+  }
+
+  craft sweep(pin, fromdeg, todeg, stepms) {
+    hold lo = bind(whole(fromdeg), 0, 180)
+    hold hi = bind(whole(todeg), 0, 180)
+    hold delayms = stepms
+    when delayms < 1 {
+      delayms = 1
+    }
+    hold a = lo
+    when lo <= hi {
+      during a <= hi {
+        servo(pin, a)
+        rest(delayms)
+        a++
+      }
+    } otherwise {
+      during a >= hi {
+        servo(pin, a)
+        rest(delayms)
+        a--
+      }
+    }
+  }
+
+  craft detach(pin) {
+    servooff(pin)
+  }
+}

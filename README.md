@@ -62,7 +62,7 @@ The desktop app (`crates/s6f0m-workbench`) is built entirely in **pure Rust** us
 - **Editor & Live Autocomplete:** custom syntax highlighter, clickable line-number breakpoint gutter, error-line highlighting, formatter, `#` comment toggle, Find, Go to Line, and **live inline ghost text + floating suggestion popup** (`EASY`/`KW`/`FN`/`PIN`/`FOG`/`VAR` badges, `Tab`/`Enter` accept, `↑↓` pick, `Esc` dismiss, click accept). The toolbar **`Auto: Smart | Easy | Classic | Funcs`** menu changes completion ranking preference and learns your accepted frequency in `~/.config/s6f0m/autocomplete.json` (with **Reset learned**).
 - **Saved-only project reload:** only explicitly saved files reload on launch (`state.json` `path`). Unsaved drafts and stale `last.mfbs` files are discarded on startup, and starting a new/example file never overwrites a previously saved file.
 - **Solid-Depth OpenGL 3D XIAO RP2040 (`src/xiao3d.rs`):** true hardware-z-buffered (`depth_buffer: 24`) procedural 3D triangle mesh with a chamfered matte-obsidian PCB slab, brushed-aluminum USB-C shell with real recessed hollow port cavity + inner tongue, raised NeoPixel bezel + 3D glowing hemispherical dome, raised metallic BOOT/RST buttons, matte RP2040 silicon block, glowing RGB LED bar, 14 wraparound gold castellations covering top+edge+bottom, and extruded back-face SWD/BAT pads. Shaded with Blinn-Phong + rim + Fresnel GLSL, inertia drag-to-orbit, scroll zoom, `3D`/`Front`/`Back`/`Side` presets, clickable 3D pads/LEDs, and 360° perspective-projected labels that fade smoothly edge-on.
-- **Inspector tabs:** **Lights** (segmented Onboard RGB/NeoPixel toggle, smooth gradient Hue/Sat/Light sliders, 8 jewel presets, live `@s6 light`), **Pins** (rate-limited `100 ms/pin`, `8 cmds/s` Input/Output deck with `0.00–3.30 V` output and strict mutual exclusion), **I2S** (PIO1 stereo tone studio with live waveform preview and pin locking), **Memory**, **Stats**, and **Sim I/O**.
+- **Inspector tabs:** **Lights** (segmented Onboard RGB/NeoPixel toggle, smooth gradient Hue/Sat/Light sliders, 8 jewel presets, live `@s6 light`), **Pins** (rate-limited `100 ms/pin`, `8 cmds/s` Input/Output deck with strict mutual exclusion; Output has **Voltage** `0.00–3.30 V` and **PWM** `0–100%` duty sub-tabs), **I2S** (PIO1 stereo tone studio with live waveform preview and pin locking), **Memory**, **Stats**, and **Sim I/O**.
 - **Console & REPL:** filter chips (`All`/`Out`/`HW`/`USB/Sys`/`Err`), log search, timestamps, export, and `s6f>` REPL with serial passthrough and safe recursive-descent math evaluation.
 - **Keyboard shortcuts:** `Ctrl+Enter` / `F5` run, `Shift+F5` halt, `F10` step, `Ctrl+R` reset & run, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+O` open, `Ctrl+N` new, `Ctrl+B` build UF2, `Ctrl+F` find, `Ctrl+G` go to line, `Ctrl+E` toggle explorer, `Ctrl+/` toggle `#` comment, `F1` shortcuts, `Esc` dismiss autocomplete/modal.
 - **Single instance:** Unix socket (`$XDG_RUNTIME_DIR/s6f0m-workbench.sock`, or `/tmp/s6f0m-workbench-$USER.sock`); set `S6F0M_MULTI=1` for multiple windows.
@@ -184,22 +184,21 @@ Pool {
 
 Run `s6f0m convert <file.cpp|folder|sketch.ino> --name Thermo -o fogs/Thermo.fog`. Supported subset: Wire register I2C, `Serial.print/println`, `pinMode`/`digitalWrite`/`delay`/`analogRead`, local declarations, assignments, if/else, while, return. Class fields, pointers, arrays, templates, interrupts and arbitrary C++ are skipped with warnings. Unsupported names are reported, never silently guessed.
 
-### Built-in functions (46) + 14 Fog helpers = 60 API functions
+### Built-in functions (48) + 21 Fog helpers = 69 API functions
 
-A normal program with State + Pool uses **62 / 200** functions. A program that also uses `use Npxlm` uses **74 / 200** (12 Npxlm crafts). Every native name is a single new word, chosen not to collide with common built-ins.
+A normal program with State + Pool uses **71 / 200** functions. With `use Servo` (5 crafts) it uses **76 / 200**; with `use Thermo` (2 crafts) it uses **73 / 200**; with `use Npxlm` (12 crafts) it uses **83 / 200**. Every native name is a single new word, chosen not to collide with common built-ins.
 
 | Group | Functions |
 |---|---|
 | GPIO | `knot(pin, mode)`, `lume(pin, on)`, `grab(pin)`, `flip(pin)`, `blink(pin, times, on_ms, off_ms)` |
-| PWM / RGB | `glow(pin, percent)`, `dim(pin)`, `fade(pin, from, to, ms)`, `tint(r, g, b)` |
+| PWM / Servo / RGB | `glow(pin, percent)`, `dim(pin)`, `fade(pin, from, to, ms)`, `tint(r, g, b)`, `servo(pin, angle)`, `servooff(pin)` |
 | Analog / timing | `sense(pin)`, `volt(pin)`, `fever()`, `rest(ms)`, `tick()`, `mote()`, `reboot()` |
 | Console / UART | `yell(value, ...)`, `uartopen(tx, rx, baud)`, `uartput(byte)`, `uartget()`, `uarttext(text)` |
 | I2C | `wire(sda, scl, hz)`, `tell(addr, byte, ...)`, `fetch(addr, reg, count)`, `hear(addr, count)`, `ping(addr)`, `sniff()` |
 | SPI | `spinew(sck, miso, mosi, hz)`, `spixfer(byte)` |
 | NeoPixel | `neoset(pin, count)`, `neopaint(pin, index, r, g, b)`, `neoshow(pin)`, `neoclear(pin)`, `neobright(pin, percent)` |
 | Lists / numbers / math | `count(value)`, `push(list, value)`, `whole(value)`, `real(value)`, `text(value)`, `bind(value, low, high)`, `mix(a, b, t)`, `roll(n)`, `sow(seed)`, `root(x)`, `sine(degrees)`, `cosine(degrees)` |
-| Built-in Fog helpers | `halo(pin, count, phase)`, `beacon(pin, times, on_ms, off_ms)` |
-| `Npxlm` Fog (12 crafts) | `pxlpin`, `pxlraw`, `pxlwrite`, `pxlshow`, `pxlcolor`, `pxloff`, `pxlrgb`, `pwmwrite`, `pwmcolor`, `pwmoff`, `pwmrgb`, `pwmcustom` — see [Npxlm Fog](#npxlm-fog-npxlm-for-s6f0m) |
+| Built-in Fogs (all 5 pure S6F0M) | `Halo` (`halo`), `Beacon` (`beacon`), `Thermo` (`begin`, `readtempc`), `Servo` (`attach`, `center`, `steer`, `sweep`, `detach`), `Npxlm` (12 crafts — see [Npxlm Fog](#npxlm-fog-npxlm-for-s6f0m)) |
 
 Pin modes: `look`, `drive`, `rise` (pull-up input), `fall` (pull-down input).
 
@@ -224,15 +223,16 @@ Pin modes: `look`, `drive`, `rise` (pull-up input), `fall` (pull-down input).
 | LEDG | 16 | onboard green LED, active-LOW, PWM0A |
 | LEDB | 25 | onboard blue LED, active-LOW, PWM4B |
 
-All GPIO are 3.3 V only. PWM is fixed at 1 kHz (`PWM_BASE + 0x14 * slice`, DIV 125, TOP 999, global enable `PWM_BASE + 0xA0`). Software I2C uses true open-drain pads (`OD=0`, `PUE=1`, OE toggled) + internal pull-ups. NeoPixel timing uses PIO0 SM0 with a 12-cycle/bit WS2812 program (`0x6321, 0x1223, 0x1400, 0xa442`) at 9.6 MHz (`CLKDIV = (13 << 16) | (5 << 8)` → 800 kHz, `T0H = 312.5 ns`, `T0L = 937.5 ns`, `T1H = 833.3 ns`, `T1L = 416.7 ns`), strong drive (`DRIVE=3`, 12 mA) on `NEOPWR` (GPIO11, 5 ms POR settle) and `NEOPIX` (GPIO12), and `SM0_PINCTRL` configured with both `SIDESET_COUNT=1`/`SIDESET_BASE=pin` and **`SET_COUNT=1`/`SET_BASE=pin`** so `SET PINDIRS, 1` drives the data line properly. `ADC_CS` uses `START_ONCE` (`1 << 2`) and `TS_EN` (`1 << 1`).
+All GPIO are 3.3 V only. PWM defaults to 1 kHz (`PWM_BASE + 0x14 * slice`, DIV 125, TOP 999, global enable `PWM_BASE + 0xA0`) and automatically switches a slice to **50 Hz (`TOP 19999`, `500..2400 µs` pulse)** when `servo(pin, angle)` is active — restoring 1 kHz once `servooff(pin)` detaches all servos on that slice. Software I2C uses true open-drain pads (`OD=0`, `PUE=1`, OE toggled) + internal pull-ups. NeoPixel timing uses PIO0 SM0 with a 12-cycle/bit WS2812 program (`0x6321, 0x1223, 0x1400, 0xa442`) at 9.6 MHz (`CLKDIV = (13 << 16) | (5 << 8)` → 800 kHz, `T0H = 312.5 ns`, `T0L = 937.5 ns`, `T1H = 833.3 ns`, `T1L = 416.7 ns`), strong drive (`DRIVE=3`, 12 mA) on `NEOPWR` (GPIO11, 5 ms POR settle) and `NEOPIX` (GPIO12), and `SM0_PINCTRL` configured with both `SIDESET_COUNT=1`/`SIDESET_BASE=pin` and **`SET_COUNT=1`/`SET_BASE=pin`** so `SET PINDIRS, 1` drives the data line properly. `ADC_CS` uses `START_ONCE` (`1 << 2`) and `TS_EN` (`1 << 1`).
 
-Easy zero-budget aliases and shortcuts compiled straight to existing VM natives (keeping the 60 API function budget unchanged): `neo(r, g, b)`, `neooff()`, `rgb(r, g, b)`, `rgboff()`, `blinkled(n, on, off)`, `on(pin)`, `off(pin)`, `println`/`log`, `millis`/`ms`, `micros`/`us`, `reset`/`restart`, `pwm`, `adc`/`analog`, `mv`/`voltage`, `temp`/`celsius`, `len`/`size`, `append`/`add`, `int`/`trunc`, `float`/`num`, `str`/`string`, `clamp`/`limit`, `lerp`, `i2cinit`/`i2cwrite`/`i2cread`/`i2craw`/`i2cping`/`i2cscan`, `spiinit`/`spisend`, and `pixinit`/`pixset`/`pixshow`/`pixclear`/`pixbright`.
+Easy zero-budget aliases and shortcuts compiled straight to existing VM natives (keeping the 69 API function budget unchanged): `neo(r, g, b)`, `neooff()`, `rgb(r, g, b)`, `rgboff()`, `blinkled(n, on, off)`, `on(pin)`, `off(pin)`, `println`/`log`, `millis`/`ms`, `micros`/`us`, `reset`/`restart`, `pwm`, `servowrite`/`servoangle`/`turn`, `servodetach`/`servostop`, `adc`/`analog`, `mv`/`voltage`, `temp`/`celsius`, `len`/`size`, `append`/`add`, `int`/`trunc`, `float`/`num`, `str`/`string`, `clamp`/`limit`, `lerp`, `i2cinit`/`i2cwrite`/`i2cread`/`i2craw`/`i2cping`/`i2cscan`, `spiinit`/`spisend`, and `pixinit`/`pixset`/`pixshow`/`pixclear`/`pixbright`.
 
-Workbench v0.4.0 is a **100% pure-Rust native desktop application** (`eframe` + `egui` + `glow` OpenGL, zero HTML/CSS/JS/WebView) integrating all 8 examples, 4 Fogs (`Halo`, `Beacon`, `Npxlm`, `Thermo`), pinout, docs, snippets, and embedded TTF fonts offline with a subtle skeuomorphic Titanium & Obsidian UI, live error-gated **Flash & Run** (vector triangle → circling spinner), onboard RGB + NeoPixel **Lights** controls with gradient Hue/Sat/Light sliders, a **true solid-depth hardware-z-buffered OpenGL 3D XIAO RP2040** (`src/xiao3d.rs`), **live editor autocomplete with learned preference ranking** (`Smart`/`Easy`/`Classic`/`Funcs` + `~/.config/s6f0m/autocomplete.json`), **saved-only project reload**, a rate-limited **Pins** Input/Output deck (`0.00–3.30 V` output with mutual exclusion), and a **PIO1** 16-bit stereo **I2S** tone studio.
+Workbench v0.5.0 is a **100% pure-Rust native desktop application** (`eframe` + `egui` + `glow` OpenGL, zero HTML/CSS/JS/WebView) integrating all **9 examples** (including `servo.s6`), all **5 pure-S6F0M Fogs** (`Halo`, `Beacon`, `Npxlm`, `Thermo`, `Servo`), full **Functions, Keywords & Aliases** reference modal (covering `State`/`Setup`, `Pool`/`Forever`, `ring`/`repeat`, `during`/`while`/`until`/`loop`, `when`/`if`/`elif`/`otherwise`, operators, pin/mode aliases, Servo, and all Fog crafts), embedded TTF fonts offline with a subtle skeuomorphic Titanium & Obsidian UI, live error-gated **Flash & Run** (vector triangle → circling spinner), onboard RGB + NeoPixel **Lights** controls, a **true solid-depth hardware-z-buffered OpenGL 3D XIAO RP2040** (`src/xiao3d.rs`), **live editor autocomplete with learned preference ranking**, **saved-only project reload**, a rate-limited **Pins** deck with **`Voltage | PWM | Servo`** (`0°–180°` angle gauge + live `@s6 servo`) sub-tabs, and a **PIO1** 16-bit stereo **I2S** tone studio.
 
 USB CDC live protocol (`115200 8N1`):
 - `@s6 light rgb|neo R G B` · `@s6 run` · `@s6 info`
 - `@s6 pin in|out|off D0..D10 [0..3300 mV]` · `@s6 pin off all` · `@s6 pin poll` (rate limit: `100 ms/pin`, max `8 cmds/s`, poll `180 ms`)
+- `@s6 servo D0..D10 <0..180>` · `@s6 servo off D0..D10` (50 Hz PWM, `500..2400 µs` pulse, rate-limited with mutual exclusion vs Input & I2S)
 - `@s6 i2s start <preset> <rate> <freq> <vol> <sine|square|saw>` · `@s6 i2s stop` (rate limit: `150 ms`; locks preset pins from Input/Output while active)
 
 ## What is implemented where
@@ -241,14 +241,14 @@ USB CDC live protocol (`115200 8N1`):
 
 | Crate / folder | Role |
 |---|---|
-| `crates/s6vm` | `#![no_std]` VM, opcodes 0–36, `Board` trait, pin map, 46 built-ins, math/format helpers, unit tests |
-| `crates/s6f0m` | lexer, parser, compiler (S6F1 with relocation fixups), Fog loader, Linux simulator (`MockBoard`), UF2 packer, Arduino converter, CLI (`check`, `run`, `build`, `convert`, `bytecode`, `pins`, `elfbin`) |
-| `firmware/rp2040` | `#![no_std]` direct-register RP2040 runtime: boot2, vector table, `.data`/`.bss` init, XOSC→PLL_SYS 125 MHz, UART0, SIO GPIO, PWM, ADC/temp, software I2C, SPI0, PIO0 WS2812, LEDs, reboot |
+| `crates/s6vm` | `#![no_std]` VM, opcodes 0–36, `Board` trait, pin map, 48 built-ins (incl. `servo`/`servooff`), math/format helpers, unit tests |
+| `crates/s6f0m` | lexer, parser, compiler (S6F1 with relocation fixups), Fog loader (5 built-in Fogs), Linux simulator (`MockBoard`), UF2 packer, Arduino converter, CLI (`check`, `run`, `build`, `convert`, `bytecode`, `pins`, `elfbin`) |
+| `firmware/rp2040` | `#![no_std]` direct-register RP2040 runtime: boot2, vector table, `.data`/`.bss` init, XOSC→PLL_SYS 125 MHz, UART0, SIO GPIO, 1 kHz PWM + 50 Hz servo PWM, ADC/temp, software I2C, SPI0, PIO0 WS2812, PIO1 I2S, LEDs, reboot |
 | `crates/s6f0m-workbench` | **100% pure-Rust** Desktop Workbench (`eframe` + `egui` + `glow` OpenGL 3D, embedded TTF fonts & assets, live autocomplete, zero HTML/CSS/JS/WebView) |
 | `crates/s6f0m-android` | `cdylib` JNI bridge (`nativeRun`, `nativeBuildUf2`, `nativeConvert`) linking the same compiler/VM |
 | `android/` | Local gitignored Java `MainActivity` (WebView, SAF files, USB detection, CDC serial, 1200-baud touch, PICOBOOT flash erase), manifest, resources, assets |
-| `fogs/` | `Halo.fog`, `Beacon.fog`, `Npxlm.fog` (NPXLM conversion), generated `Thermo.fog` |
-| `examples/` | `blink`, `rgb`, `halo`, `halo8`, `adc`, `easy`, `npxlm`, `thermo`, Arduino fixtures and generated `Blink.s6` |
+| `fogs/` | `Halo.fog`, `Beacon.fog`, `Npxlm.fog` (NPXLM conversion), `Thermo.fog`, `Servo.fog` (all built-in S6F0M Fogs) |
+| `examples/` | `blink`, `rgb`, `halo`, `halo8`, `adc`, `easy`, `npxlm`, `thermo`, `servo`, Arduino fixtures and generated `Blink.s6` |
 | `scripts/build_apk.sh` | aapt2 + javac + d8 + zipalign + apksigner build without Gradle |
 
 Local-only build folders (ignored by git, not in the repository): `design/` (Stitch UI source), `android/` (Java shell, manifest, resources and local pre-generated assets) and `dist/` (built APK, desktop app, CLI and UF2 files). The repository itself contains zero HTML, CSS, or JavaScript files.
@@ -515,6 +515,8 @@ A **Fog** is a library of functions. Use a built-in Fog with `use Name`:
 - `Halo`: `halo(pin, count, phase)` paints a rainbow into a NeoPixel strip buffer.
 - `Beacon`: `beacon(pin, times, on_ms, off_ms)` blinks a pin.
 - `Npxlm`: the NPXLM LED library converted to S6F0M. See Chapters 8 and 9.
+- `Thermo`: MCP9808-style I2C temperature sensor helper (`begin`, `readtempc`).
+- `Servo`: 50 Hz hobby servo library (`attach`, `center`, `steer`, `sweep`, `detach`).
 
 You can also make your own Fog file `fogs/MyFog.fog`:
 
@@ -526,7 +528,7 @@ Fog MyFog {
 }
 ```
 
-Then write `use MyFog` at the top of your program. Every helper counts toward the 200-function budget. A plain program with State and Pool uses 62 functions. With `use Npxlm` it uses 74.
+Then write `use MyFog` at the top of your program. Every helper counts toward the 200-function budget. A plain program with State and Pool uses 71 functions. With `use Servo` it uses 76; with `use Npxlm` it uses 83.
 
 ## Chapter 7. The pins on the XIAO RP2040
 
@@ -770,7 +772,7 @@ dist/s6f0m check examples/npxlm.s6      # compile only, show functions and size
 dist/s6f0m build examples/npxlm.s6 -o npxlm.uf2
 ```
 
-`check` should print 74/200 functions for `examples/npxlm.s6`. `build` writes a UF2 file of about 270 KB. Use **Flash & Run** in the Workbench, or:
+`check` should print 83/200 functions for `examples/npxlm.s6` (76/200 for `examples/servo.s6`). `build` writes a UF2 file of about 270 KB. Use **Flash & Run** in the Workbench, or:
 
 ```bash
 dist/s6f0m-workbench --flash npxlm.uf2
