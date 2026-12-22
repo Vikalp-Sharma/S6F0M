@@ -1489,16 +1489,13 @@ impl WorkbenchApp {
 
                 let mut menu_btn_rect = Rect::NOTHING;
                 ui.horizontal_centered(|ui| {
-                    // Brand with subtle metallic emblem ring
+                    // Tightly cropped full-bleed metallic emblem (no nested double border)
                     if let Some(tex) = &self.emblem {
-                        Frame::none()
-                            .fill(Color32::from_rgb(10, 13, 19))
-                            .stroke(Stroke::new(1.0_f32, LINE_HI))
-                            .rounding(Rounding::same(9.0))
-                            .inner_margin(Margin::same(2.0))
-                            .show(ui, |ui| {
-                                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(28.0)).rounding(Rounding::same(7.0)));
-                            });
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(Vec2::splat(34.0))
+                                .rounding(Rounding::same(8.0)),
+                        );
                     }
                     ui.add_space(2.0);
                     ui.vertical(|ui| {
