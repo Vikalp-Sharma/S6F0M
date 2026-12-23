@@ -3,8 +3,8 @@
 ![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
 ![Target](https://img.shields.io/badge/target-XIAO%20RP2040%20%C2%B7%20RP2040-1f6feb)
 ![Bytecode](https://img.shields.io/badge/bytecode-S6F1-93C5FD)
-![Version](https://img.shields.io/badge/version-0.4.0-E2E8F0)
-![Tests](https://img.shields.io/badge/tests-29%20passing-2ea043)
+![Version](https://img.shields.io/badge/version-0.5.0-E2E8F0)
+![Tests](https://img.shields.io/badge/tests-31%20passing-2ea043)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 S6F0M is a complete, self-contained toolchain for the **Seeed Studio XIAO RP2040**. All source code lives in the core Rust workspace, `firmware/`, `fogs/` and `examples/`. Built files (APK, desktop app, CLI and UF2 files) are attached to the GitHub release, not committed to git.
@@ -23,9 +23,9 @@ Release files (also built locally into `dist/`, which is ignored by git):
 | File | Size | Purpose |
 |---|---:|---|
 | `S6F0M-Workbench.apk` | ~2.1 MB | Phone app (v0.2.4 debug-signed, sideload with “Install unknown apps”) |
-| `s6f0m-workbench` | ~5.8 MB | Linux x86-64 desktop Workbench (v0.4.0 **100% pure Rust**, GLSL studio chamber + detailed OpenGL 3D XIAO, 60fps animations, embedded TTF fonts & assets) |
+| `s6f0m-workbench` | ~5.9 MB | Linux x86-64 desktop Workbench (v0.5.0 **100% pure Rust**, live-streaming `@s6 servo`, API/aliases browser, upgraded emblem/window icon, GLSL 3D XIAO) |
 | `s6f0m` | ~0.64 MB | CLI: check, run, build UF2, convert, inspect pins/bytecode |
-| `*.uf2` | 257–269 KB each | Prebuilt example firmware: blink, rgb, halo, halo8, adc, easy, npxlm, thermo |
+| `*.uf2` | 257–269 KB each | Prebuilt example firmware: blink, rgb, halo, halo8, adc, easy, npxlm, thermo, servo |
 
 ## Screenshots
 
@@ -56,13 +56,13 @@ dist/s6f0m build examples/npxlm.s6 -o npxlm.uf2
 
 ## S6F0M Workbench (desktop — 100% Pure Rust)
 
-The desktop app (`crates/s6f0m-workbench`) is built entirely in **pure Rust** using `eframe` 0.29 + `egui` 0.29 + `glow` 0.14 (OpenGL) + `image` 0.25. There is **zero HTML, zero CSS, zero JavaScript, and zero WebView (`wry`/`tao`/`gtk`)** anywhere in the crate or repository. Fonts (`JetBrains Mono`, `Plus Jakarta Sans`, `Space Grotesk`), icons, emblem, 8 examples, and 4 Fogs are embedded straight into the binary for offline use.
+The desktop app (`crates/s6f0m-workbench`) is built entirely in **pure Rust** using `eframe` 0.29 + `egui` 0.29 + `glow` 0.14 (OpenGL) + `image` 0.25. There is **zero HTML, zero CSS, zero JavaScript, and zero WebView (`wry`/`tao`/`gtk`)** anywhere in the crate or repository. Fonts (`JetBrains Mono`, `Plus Jakarta Sans`, `Space Grotesk`), icons, emblem, 9 examples, and 5 Fogs are embedded straight into the binary for offline use.
 
-- **Header:** emblem, `S6F0M v0.4.0`, live pulsing USB badge, centered machined vector-icon transport (**Flash & Run** with live error gate, soft glow, and triangle → spinner animation, **Simulate**, **UF2**, **Serial**), **Σ Functions**, **Keys**, and **Miles** menu (outside-click dismiss).
+- **Header:** emblem, `S6F0M v0.5.0`, live pulsing USB badge, centered machined vector-icon transport (**Flash & Run** with live error gate, soft glow, and triangle → spinner animation, **Simulate**, **UF2**, **Serial**), **API** reference modal (searchable functions, keywords, aliases & Fog crafts), **Keys**, and **Miles** menu (outside-click dismiss).
 - **Editor & Live Autocomplete:** custom syntax highlighter, clickable line-number breakpoint gutter, error-line highlighting, formatter, `#` comment toggle, Find, Go to Line, and **live inline ghost text + floating suggestion popup** (`EASY`/`KW`/`FN`/`PIN`/`FOG`/`VAR` badges, `Tab`/`Enter` accept, `↑↓` pick, `Esc` dismiss, click accept). The toolbar **`Auto: Smart | Easy | Classic | Funcs`** menu changes completion ranking preference and learns your accepted frequency in `~/.config/s6f0m/autocomplete.json` (with **Reset learned**).
 - **Saved-only project reload:** only explicitly saved files reload on launch (`state.json` `path`). Unsaved drafts and stale `last.mfbs` files are discarded on startup, and starting a new/example file never overwrites a previously saved file.
 - **Solid-Depth OpenGL 3D XIAO RP2040 (`src/xiao3d.rs`):** true hardware-z-buffered (`depth_buffer: 24`) procedural 3D triangle mesh with a chamfered matte-obsidian PCB slab, brushed-aluminum USB-C shell with real recessed hollow port cavity + inner tongue, raised NeoPixel bezel + 3D glowing hemispherical dome, raised metallic BOOT/RST buttons, matte RP2040 silicon block, glowing RGB LED bar, 14 wraparound gold castellations covering top+edge+bottom, and extruded back-face SWD/BAT pads. Shaded with Blinn-Phong + rim + Fresnel GLSL, inertia drag-to-orbit, scroll zoom, `3D`/`Front`/`Back`/`Side` presets, clickable 3D pads/LEDs, and 360° perspective-projected labels that fade smoothly edge-on.
-- **Inspector tabs:** **Lights** (segmented Onboard RGB/NeoPixel toggle, smooth gradient Hue/Sat/Light sliders, 8 jewel presets, live `@s6 light`), **Pins** (rate-limited `100 ms/pin`, `8 cmds/s` Input/Output deck with strict mutual exclusion; Output has **Voltage** `0.00–3.30 V` and **PWM** `0–100%` duty sub-tabs), **I2S** (PIO1 stereo tone studio with live waveform preview and pin locking), **Memory**, **Stats**, and **Sim I/O**.
+- **Inspector tabs:** **Lights** (segmented Onboard RGB/NeoPixel toggle, smooth gradient Hue/Sat/Light sliders, 8 jewel presets, live `@s6 light`), **Pins** (rate-limited `100 ms/pin`, `8 cmds/s` Input/Output deck with strict mutual exclusion; Output has **Voltage** `0.00–3.30 V`, **PWM** `0–100%` duty, and **Servo** `0°–180°` angle gauge + live-streaming `@s6 servo` slider bar sub-tabs with pin-aware status), **I2S** (PIO1 stereo tone studio with live waveform preview and pin locking), **Memory**, **Stats**, and **Sim I/O**.
 - **Console & REPL:** filter chips (`All`/`Out`/`HW`/`USB/Sys`/`Err`), log search, timestamps, export, and `s6f>` REPL with serial passthrough and safe recursive-descent math evaluation.
 - **Keyboard shortcuts:** `Ctrl+Enter` / `F5` run, `Shift+F5` halt, `F10` step, `Ctrl+R` reset & run, `Ctrl+S` save, `Ctrl+Shift+S` save as, `Ctrl+O` open, `Ctrl+N` new, `Ctrl+B` build UF2, `Ctrl+F` find, `Ctrl+G` go to line, `Ctrl+E` toggle explorer, `Ctrl+/` toggle `#` comment, `F1` shortcuts, `Esc` dismiss autocomplete/modal.
 - **Single instance:** Unix socket (`$XDG_RUNTIME_DIR/s6f0m-workbench.sock`, or `/tmp/s6f0m-workbench-$USER.sock`); set `S6F0M_MULTI=1` for multiple windows.

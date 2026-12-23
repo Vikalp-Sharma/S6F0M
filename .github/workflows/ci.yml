@@ -14,6 +14,7 @@ jobs:
         run: cargo test -p s6vm -p s6f0m
       - name: Build CLI
         run: cargo build --release -p s6f0m
-      - name: Check generated Thermo Fog example
+      - name: Check generated Thermo Fog and Servo examples
         run: |
           cargo run -q -p s6f0m -- run examples/thermo.s6 --i2c-device 0x18 --reg 0x18:0x05=0x01 --reg 0x18:0x06=0x98 --no-trace --pool 1
+          cargo run -q -p s6f0m -- check examples/servo.s6
