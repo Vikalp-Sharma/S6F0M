@@ -102,7 +102,7 @@ impl PinCtrlState {
         self.servo_deg = deg.min(180);
     }
     fn servo_us(&self) -> u32 {
-        (500.0 + self.servo_deg as f32 * (1900.0 / 180.0)).round() as u32
+        servo_pulse_us(self.servo_deg)
     }
     fn push_hist(&mut self, v: f32) {
         self.hist.push_back(v.clamp(0.0, 1.0));
@@ -149,6 +149,11 @@ enum BgEvent {
     WipeDone(Result<String, String>),
     BootselFlashDone(Result<(u64, String), String>),
     LightLiveDone(Result<String, String>),
+    ServoLiveDone {
+        pin: String,
+        deg: u16,
+        res: Result<(String, HashMap<String, i32>), (bool, String)>,
+    },
     CdcReply { tag: &'static str, res: Result<(String, String), String> },
 }
 
@@ -217,6 +222,13 @@ pub struct WorkbenchApp {
     rl_msg: String,
     rl_until: Option<Instant>,
     last_pin_poll: Instant,
+    servo_pending: Option<(String, u16)>,
+    servo_in_flight: bool,
+    last_servo_send: Option<Instant>,
+    last_servo_sent: Option<(String, u16)>,
+    servo_live_pin: Option<String>,
+    servo_live_status: String,
+    servo_live_on: bool,
     i2s: I2sState,
 
     // Lights tab
@@ -357,6 +369,13 @@ impl WorkbenchApp {
             rl_msg: String::new(),
             rl_until: None,
             last_pin_poll: Instant::now(),
+            servo_pending: None,
+            servo_in_flight: false,
+            last_servo_send: None,
+            last_servo_sent: None,
+            servo_live_pin: None,
+            servo_live_status: "Live preview (connect XIAO)".into(),
+            servo_live_on: false,
             i2s: I2sState::default(),
             light_target_neo: false,
             light_hue: 0.0,
@@ -698,6 +717,9 @@ impl WorkbenchApp {
             self.set_servo_angle(pin, cur_servo);
             return;
         }
+        if mode != 2 {
+            self.clear_servo_state(pin);
+        }
         if !self.allow_pin_rate(pin) {
             return;
         }
@@ -760,7 +782,22 @@ impl WorkbenchApp {
         }
     }
 
-    fn set_servo_angle(&mut self, pin: &str, deg: u16) {
+    fn clear_servo_state(&mut self, pin: &str) {
+        if self.servo_pending.as_ref().map(|(p, _)| p.as_str()) == Some(pin) {
+            self.servo_pending = None;
+        }
+        if self.last_servo_sent.as_ref().map(|(p, _)| p.as_str()) == Some(pin) {
+            self.last_servo_sent = None;
+            self.servo_live_on = false;
+        }
+        if self.servo_live_pin.as_deref() == Some(pin) {
+            self.servo_live_pin = None;
+            self.servo_live_on = false;
+            self.servo_live_status = format!("Live preview · {pin} detached");
+        }
+    }
+
+    fn queue_servo_live(&mut self, pin: &str, deg: u16, log_sim: bool) {
         if !PIN_ORDER.contains(&pin) {
             return;
         }
@@ -773,46 +810,89 @@ impl WorkbenchApp {
             self.toast(format!("Release Input on {pin} (set Off) before driving servo"), LogKind::Err, 2500);
             return;
         }
-        if !self.allow_pin_rate(pin) {
-            return;
-        }
         let angle = deg.min(180);
-        let us = (500.0 + angle as f32 * (1900.0 / 180.0)).round() as u32;
+        let us = servo_pulse_us(angle);
+        let pc = self.pin_ctrl.entry(pin.to_string()).or_insert_with(PinCtrlState::new);
+        pc.mode = 2;
+        pc.out_tab = 2;
+        pc.set_servo(angle);
+        pc.push_hist(angle as f32 / 180.0);
+        self.servo_live_pin = Some(pin.to_string());
         if self.has_cdc() {
-            let res = self.host.lock().map_err(|_| ()).map(|mut st| backend::send_servo_cmd(&mut st, pin, Some(angle)));
-            match res {
-                Ok(Ok((reply, _kv))) => {
-                    let pc = self.pin_ctrl.entry(pin.to_string()).or_insert_with(PinCtrlState::new);
-                    pc.mode = 2;
-                    pc.out_tab = 2;
-                    pc.set_servo(angle);
-                    pc.push_hist(angle as f32 / 180.0);
-                    self.log(reply, LogKind::Sys);
-                }
-                Ok(Err((rl, err))) => {
-                    if rl {
-                        self.flag_rl(err);
-                    } else if err != "offline" {
-                        self.log(format!("[servo] {err}"), LogKind::Err);
-                        self.toast(err, LogKind::Err, 2500);
-                    }
-                }
-                Err(_) => {}
+            self.servo_pending = Some((pin.to_string(), angle));
+            if !self.servo_in_flight && self.last_servo_sent.as_ref() != Some(&(pin.to_string(), angle)) {
+                self.servo_live_status = format!("Live · {pin} {angle}° ({us} us)…");
             }
         } else {
-            let pc = self.pin_ctrl.entry(pin.to_string()).or_insert_with(PinCtrlState::new);
-            pc.mode = 2;
-            pc.out_tab = 2;
-            pc.set_servo(angle);
-            pc.push_hist(angle as f32 / 180.0);
-            self.log(format!("[sim-servo] {pin} -> {angle}° ({us} us @ 50 Hz)"), LogKind::Hw);
+            self.servo_pending = None;
+            self.servo_live_on = false;
+            self.servo_live_status = format!("Live preview · {pin} {angle}° ({us} us)");
+            if log_sim {
+                self.log(format!("[sim-servo] {pin} -> {angle}° ({us} us @ 50 Hz)"), LogKind::Hw);
+            }
         }
+    }
+
+    fn flush_servo_live(&mut self) {
+        if self.servo_in_flight {
+            return;
+        }
+        let Some((pin, deg)) = self.servo_pending.clone() else {
+            return;
+        };
+        let still_servo = self.pin_ctrl.get(&pin).map(|c| c.mode == 2 && c.out_tab == 2).unwrap_or(false);
+        if !still_servo {
+            self.servo_pending = None;
+            return;
+        }
+        let us = servo_pulse_us(deg);
+        if !self.has_cdc() {
+            self.servo_pending = None;
+            self.servo_live_on = false;
+            self.servo_live_pin = Some(pin.clone());
+            self.servo_live_status = format!("Live preview · {pin} {deg}° ({us} us)");
+            return;
+        }
+        if self.last_servo_sent.as_ref() == Some(&(pin.clone(), deg)) {
+            self.servo_pending = None;
+            return;
+        }
+        // Stay cleanly inside the v0.5.0 firmware rate guard (100 ms/pin, max 8 cmds/sec).
+        if let Some(prev) = self.last_servo_send {
+            if prev.elapsed() < Duration::from_millis(135) {
+                return;
+            }
+        }
+        self.servo_pending = None;
+        self.servo_in_flight = true;
+        self.last_servo_send = Some(Instant::now());
+        self.servo_live_pin = Some(pin.clone());
+        self.servo_live_status = format!("Streaming · {pin} {deg}° ({us} us)…");
+        let host = self.host.clone();
+        let tx = self.tx_bg.clone();
+        thread::spawn(move || {
+            let res = host
+                .lock()
+                .map_err(|_| (false, "lock poisoned".to_string()))
+                .and_then(|mut st| backend::send_servo_cmd(&mut st, &pin, Some(deg)));
+            let _ = tx.send(BgEvent::ServoLiveDone { pin, deg, res });
+        });
+    }
+
+    fn set_servo_angle(&mut self, pin: &str, deg: u16) {
+        self.queue_servo_live(pin, deg, true);
+        self.flush_servo_live();
     }
 
     fn release_all_pins(&mut self) {
         if !self.allow_pin_rate("ALL") {
             return;
         }
+        self.servo_pending = None;
+        self.last_servo_sent = None;
+        self.servo_live_pin = None;
+        self.servo_live_on = false;
+        self.servo_live_status = "Live preview (detached)".into();
         if self.has_cdc() {
             if let Ok(mut st) = self.host.lock() {
                 let _ = backend::send_pin_cmd(&mut st, "off", "ALL", 0);
@@ -1320,6 +1400,44 @@ impl WorkbenchApp {
                         self.light_live_on = false;
                     }
                 },
+                BgEvent::ServoLiveDone { pin, deg, res } => {
+                    self.servo_in_flight = false;
+                    let still_servo = self.pin_ctrl.get(&pin).map(|c| c.mode == 2 && c.out_tab == 2).unwrap_or(false);
+                    if !still_servo {
+                        continue;
+                    }
+                    let us = servo_pulse_us(deg);
+                    match res {
+                        Ok((reply, _kv)) => {
+                            self.last_servo_sent = Some((pin.clone(), deg));
+                            self.servo_live_pin = Some(pin.clone());
+                            self.servo_live_on = true;
+                            self.servo_live_status = format!("Live on XIAO · {pin} {deg}° ({us} us)");
+                            if self.servo_pending.is_none() {
+                                self.log(reply, LogKind::Sys);
+                            }
+                        }
+                        Err((rl, err)) => {
+                            if rl {
+                                if self.servo_pending.is_none() {
+                                    self.servo_pending = Some((pin.clone(), deg));
+                                }
+                                self.servo_live_pin = Some(pin);
+                                self.servo_live_status = format!("Rate guard · syncing {deg}°…");
+                            } else if err == "offline" {
+                                self.servo_live_pin = Some(pin);
+                                self.servo_live_on = false;
+                                self.servo_live_status = "Live preview (offline)".into();
+                            } else {
+                                self.servo_live_pin = Some(pin);
+                                self.servo_live_on = false;
+                                self.servo_live_status = err.clone();
+                                self.log(format!("[servo] {err}"), LogKind::Err);
+                                self.toast(err, LogKind::Err, 2500);
+                            }
+                        }
+                    }
+                }
                 BgEvent::CdcReply { tag, res } => match res {
                     Ok((path, reply)) => {
                         if tag == "lights" {
@@ -1397,6 +1515,7 @@ impl WorkbenchApp {
     fn tick_timers(&mut self, ctx: &egui::Context) {
         self.xiao3d.tick_inertia(ctx);
         self.flush_light_live();
+        self.flush_servo_live();
 
         if let Some(t) = self.pending_check_at {
             if Instant::now() >= t && !self.flashing {
@@ -1468,7 +1587,7 @@ impl WorkbenchApp {
         }
         let now = Instant::now();
         self.toasts.retain(|t| t.expires > now);
-        if self.flashing || self.building || !self.toasts.is_empty() || self.light_send_dirty || self.i2s.active || self.xiao3d.anim_preset {
+        if self.flashing || self.building || !self.toasts.is_empty() || self.light_send_dirty || self.servo_pending.is_some() || self.servo_in_flight || self.i2s.active || self.xiao3d.anim_preset {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if has_in || self.serial_on || self.has_cdc() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -2403,6 +2522,8 @@ impl WorkbenchApp {
 
         let mut req_mode: Option<(u8, Option<u16>)> = None;
         let mut req_servo: Option<u16> = None;
+        let mut req_servo_live: Option<(u16, bool)> = None;
+        let mut req_clear_servo = false;
         let mut req_all_off = false;
 
         Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE_HI)).rounding(Rounding::same(9.0)).inner_margin(Margin::same(9.0)).show(ui, |ui| {
@@ -2455,6 +2576,8 @@ impl WorkbenchApp {
                                 out_tab = idx;
                                 if idx == 2 {
                                     req_servo = Some(pc.servo_deg);
+                                } else {
+                                    req_clear_servo = true;
                                 }
                             }
                         }
@@ -2466,19 +2589,46 @@ impl WorkbenchApp {
                 ui.add_space(3.0);
                 if out_tab == 2 {
                     let pulse_us = pc.servo_us();
-                    ui.label(RichText::new(format!("Servo 50 Hz active on {sel} ({}° · {pulse_us} us). Input locked.", pc.servo_deg)).font(egui::FontId::monospace(9.2)).color(ICE));
+                    ui.label(RichText::new(format!("Servo 50 Hz live on {sel} ({}° · {pulse_us} us). Input locked.", pc.servo_deg)).font(egui::FontId::monospace(9.2)).color(ICE));
                     draw_servo_gauge(ui, pc.servo_deg as f32);
                     let mut deg_f = pc.servo_deg as f32;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Angle").font(egui::FontId::monospace(10.2)).color(DIM));
                         let resp = styled_track_slider(ui, &mut deg_f, 0.0..=180.0, 1.0, ICE);
                         ui.label(RichText::new(format!("{:.0}°", deg_f)).font(theme::mono_bold(10.6)).color(ICE));
+                        let deg_u = deg_f.round() as u16;
                         if resp.changed() {
-                            if let Some(e) = self.pin_ctrl.get_mut(&sel) { e.set_servo(deg_f.round() as u16); }
+                            if let Some(e) = self.pin_ctrl.get_mut(&sel) {
+                                e.set_servo(deg_u);
+                                e.push_hist(deg_u as f32 / 180.0);
+                            }
+                            req_servo_live = Some((deg_u, resp.clicked()));
+                        } else if resp.drag_stopped() {
+                            req_servo_live = Some((deg_u, true));
                         }
-                        if resp.drag_stopped() || resp.clicked() {
-                            req_servo = Some(deg_f.round() as u16);
-                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let pin_matches = self.servo_live_pin.as_deref() == Some(sel.as_str());
+                        let is_live = pin_matches && self.servo_live_on && self.has_cdc();
+                        let is_busy = (self.servo_pending.as_ref().map(|(p, _)| p.as_str()) == Some(sel.as_str()))
+                            || (pin_matches && self.servo_in_flight);
+                        let dot_col = if is_live {
+                            EMERALD
+                        } else if is_busy {
+                            GOLD
+                        } else {
+                            DIM
+                        };
+                        let status_text = if pin_matches {
+                            self.servo_live_status.clone()
+                        } else if self.has_cdc() {
+                            format!("Ready · drag bar to stream {sel} live")
+                        } else {
+                            format!("Live preview · {sel} {}° ({pulse_us} us)", pc.servo_deg)
+                        };
+                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 3.2, dot_col);
+                        ui.label(RichText::new(status_text).font(egui::FontId::monospace(9.0)).color(if is_live { SAGE } else { DIM }));
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -2565,8 +2715,15 @@ impl WorkbenchApp {
         });
 
         if req_all_off { self.release_all_pins(); }
-        if let Some(deg) = req_servo { self.set_servo_angle(&sel, deg); }
-        else if let Some((m, mv)) = req_mode { self.set_pin_mode(&sel, m, mv); }
+        if req_clear_servo { self.clear_servo_state(&sel); }
+        if let Some(deg) = req_servo {
+            self.set_servo_angle(&sel, deg);
+        } else if let Some((deg, log_sim)) = req_servo_live {
+            self.queue_servo_live(&sel, deg, log_sim);
+            self.flush_servo_live();
+        } else if let Some((m, mv)) = req_mode {
+            self.set_pin_mode(&sel, m, mv);
+        }
 
         ui.add_space(4.0);
         Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).rounding(Rounding::same(8.0)).inner_margin(Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
@@ -4059,9 +4216,25 @@ fn parse_factor(s: &[char], p: &mut usize) -> Option<f64> {
     num.parse::<f64>().ok()
 }
 
+fn servo_pulse_us(deg: u16) -> u32 {
+    (500.0 + deg.min(180) as f32 * (1900.0 / 180.0)).round() as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn servo_pulse_and_clamp_match_50hz_spec() {
+        assert_eq!(servo_pulse_us(0), 500);
+        assert_eq!(servo_pulse_us(90), 1450);
+        assert_eq!(servo_pulse_us(180), 2400);
+        assert_eq!(servo_pulse_us(270), 2400);
+        let mut pc = PinCtrlState::new();
+        pc.set_servo(240);
+        assert_eq!(pc.servo_deg, 180);
+        assert_eq!(pc.servo_us(), 2400);
+    }
 
     #[test]
     fn repl_math_handles_precedence_and_div_zero() {
